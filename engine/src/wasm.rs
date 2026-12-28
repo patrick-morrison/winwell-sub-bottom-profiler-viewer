@@ -1,0 +1,170 @@
+//! Plain C-style exports for the web app. The page writes bytes into memory from `alloc`,
+//! calls a function, then reads the reply at `out_ptr`, `out_len` bytes long.
+//! Functions return 1 on success and 0 on failure, when the reply is the error text.
+use crate::{filter::Filters, raw, volume::*};
+use std::cell::RefCell;
+
+#[derive(Default)]
+struct State { file: Option<raw::RawFile>, build: Option<Builder>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize }
+thread_local!(static S: RefCell<State> = RefCell::default());
+
+fn run(f: impl FnOnce(&mut State) -> Result<Vec<u8>, String>) -> u32 {
+    S.with(|s| {
+        let s = &mut *s.borrow_mut();
+        s.out = Vec::new();
+        match f(s) { Ok(o) => { s.out = o; 1 } Err(e) => { s.out = e.into_bytes(); 0 } }
+    })
+}
+fn bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> { v.iter().flat_map(|x| f(*x)).collect() }
+unsafe fn take(p: *mut u8, n: usize) -> Vec<u8> { Vec::from_raw_parts(p, n, n) }
+unsafe fn nums(p: *mut u8, n: usize) -> Vec<f64> { take(p, n * 8).chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() }
+fn filters(v: &[f64]) -> Filters {
+    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7] }
+}
+
+#[no_mangle] pub extern "C" fn alloc(n: usize) -> *mut u8 { let b = vec![0u8; n].into_boxed_slice(); Box::into_raw(b) as *mut u8 }
+#[no_mangle] pub extern "C" fn out_ptr() -> *const u8 { S.with(|s| s.borrow().out.as_ptr()) }
+#[no_mangle] pub extern "C" fn out_len() -> usize { S.with(|s| s.borrow().out.len()) }
+#[no_mangle] pub extern "C" fn out_split() -> usize { S.with(|s| s.borrow().split) }
+
+/// Reads a raw file and keeps it as the current one. Replies with its details as JSON.
+#[no_mangle] pub unsafe extern "C" fn open(p: *mut u8, n: usize) -> u32 {
+    let b = take(p, n);
+    run(|s| {
+        s.file = None;
+        let f = raw::parse("file", &b).map_err(|e| e.0)?;
+        if f.pings.is_empty() { return Err("no pings in this file".into()); }
+        let (t, q) = (raw::track(&f), &f.pings);
+        let len: f64 = t.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).filter(|d| d.is_finite()).sum();
+        let mut fixes = String::new();
+        let mut last = "";
+        for (i, p) in q.iter().enumerate() {
+            if (p.utc == last && i + 1 < q.len()) || !(p.lon.is_finite() && p.lat.is_finite() && p.easting.is_finite() && p.northing.is_finite()) { continue; }
+            last = &p.utc;
+            if !fixes.is_empty() { fixes.push(','); }
+            fixes += &format!("[{i},{:.7},{:.7},{:.2},{:.2}]", p.lon, p.lat, t[i][0], t[i][1]);
+        }
+        let clean = |s: &str| s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect::<String>();
+        let j = format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"cut\":{},\"fixes\":[{fixes}]}}",
+            clean(&q[0].date), clean(&q[0].time), q.len(), f.samples, f.dz(), f.sample_rate, f.sound_speed, f.lf_hz, f.hf_hz, q[q.len() - 1].clock_ms.wrapping_sub(q[0].clock_ms) as f64 / 1000.0, len,
+            100.0 * q.iter().filter(|p| p.fix == 4).count() as f64 / q.len() as f64, f.trailing_bytes > 0);
+        s.file = Some(f);
+        Ok(j.into_bytes())
+    })
+}
+
+/// Part of the current file, from `a` to `b` as fractions of its length, `width` columns wide.
+/// Replies with one byte per pixel, row by row: 255 * ln(1 + strength) / ln(32768).
+#[no_mangle] pub unsafe extern "C" fn section(p: *mut u8, hf: u32, width: usize, a: f64, b: f64) -> u32 {
+    let v = nums(p, 8);
+    run(|s| {
+        let f = s.file.as_ref().ok_or("no file is open")?;
+        let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
+        let mut along = vec![0f64];
+        for w in t.windows(2) { let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]); along.push(along[along.len() - 1] + if d.is_finite() { d } else { 0.0 }); }
+        let total = along[along.len() - 1];
+        let n = width.clamp(1, 4000);
+        let (mut img, mut hits) = (vec![0f32; n * f.samples], vec![0u32; n]);
+        for (i, c) in e.iter().enumerate() {
+            let x = if total > 1.0 { along[i] / total } else { i as f64 / e.len() as f64 };
+            let x = (x - a) / (b - a).max(1e-9);
+            if !(0.0..=1.0).contains(&x) { continue; }
+            let x = ((x * n as f64) as usize).min(n - 1);
+            hits[x] += 1;
+            for (y, v) in c.iter().enumerate() { img[y * n + x] += v; }
+        }
+        let mut from = hits.iter().position(|h| *h > 0).ok_or("no pings in that part of the line")?;
+        for x in 0..n {
+            if hits[x] > 0 { for y in 0..f.samples { img[y * n + x] /= hits[x] as f32; } from = x; }
+            else { for y in 0..f.samples { img[y * n + x] = img[y * n + from]; } }
+        }
+        let k = 255.0 / 32768f32.ln();
+        Ok(img.iter().map(|v| (v.ln_1p() * k + 0.5) as u8).collect())
+    })
+}
+
+/// cell, dz, reach, from, to, then the four area numbers.
+#[no_mangle] pub unsafe extern "C" fn grid_begin(p: *mut u8) -> u32 {
+    let v = nums(p, 9);
+    run(|s| {
+        s.vol = None; s.build = None;
+        s.build = Some(Builder::new(Spec { cell: v[0], dz: v[1], reach: v[2], from: v[3], to: v[4], area: [v[5], v[6], v[7], v[8]] })?);
+        Ok(vec![])
+    })
+}
+#[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32) -> u32 {
+    let v = nums(p, 8);
+    run(|s| {
+        let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
+        let t = raw::track(f);
+        if b.touches(&t) { b.add_line(f, &t, &filters(&v).apply(f, hf != 0)); }
+        Ok(vec![])
+    })
+}
+#[no_mangle] pub unsafe extern "C" fn grid_finish(p: *mut u8, hf: u32) -> u32 {
+    let v = nums(p, 8);
+    run(|s| {
+        let b = s.build.take().ok_or("no volume has been started")?;
+        let v = b.finish(&format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
+        let j = v.info.clone().into_bytes();
+        s.vol = Some(v);
+        Ok(j)
+    })
+}
+/// An ASCII export straight to a volume, using voxels that suit its own spacing.
+#[no_mangle] pub unsafe extern "C" fn ascii(p: *mut u8, n: usize) -> u32 {
+    let b = take(p, n);
+    run(|s| {
+        s.vol = None;
+        let (pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
+        drop(b);
+        let r = |q: usize| pts.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p[q]), m.1.max(p[q])));
+        let step = |q: usize, lo: f64| { let mut v: Vec<i64> = pts.iter().map(|p| (p[q].abs() * 100.0).round() as i64).collect(); v.sort_unstable(); v.dedup();
+            let mut d: Vec<i64> = v.windows(2).map(|w| w[1] - w[0]).collect(); d.sort_unstable(); (d.get(d.len() / 2).copied().unwrap_or(10) as f64 / 100.0).max(lo) };
+        let (x, y, z) = (r(0), r(1), r(2));
+        let (near, far) = (z.0.abs().min(z.1.abs()) * k, z.0.abs().max(z.1.abs()) * k);
+        let cell = step(0, 0.05).max(step(1, 0.05)).max(0.1);
+        let dz = (step(2, 0.01) * k).max(0.02);
+        let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near, to: far + dz, area: [x.0, y.0, x.1, y.1] })?;
+        b.add_points(&pts, k);
+        let v = b.finish(if k == 0.1 { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
+        let j = v.info.clone().into_bytes();
+        s.vol = Some(v);
+        Ok(j)
+    })
+}
+#[no_mangle] pub unsafe extern "C" fn load(p: *mut u8, n: usize) -> u32 {
+    let b = take(p, n);
+    run(|s| { s.vol = None; let v = Volume::load(&b)?; let j = v.info.clone().into_bytes(); s.vol = Some(v); Ok(j) })
+}
+#[no_mangle] pub extern "C" fn save() -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.save())) }
+#[no_mangle] pub extern "C" fn base(level: u32) -> u32 {
+    run(|s| { let (p, at) = s.vol.as_ref().ok_or("no volume yet")?.base(level as u8); s.at = at; Ok(bytes(&p, f32::to_le_bytes)) })
+}
+#[no_mangle] pub extern "C" fn bodies(level: u32, top: f64, bottom: f64) -> u32 {
+    run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.bodies(Cut { level: level as u8, top, bottom, speck: 0 }, &s.at)))
+}
+/// Vertices, then indices from byte `out_split`.
+#[no_mangle] pub extern "C" fn surface(level: u32, top: f64, bottom: f64, speck: usize) -> u32 {
+    run(|s| {
+        let (p, i) = s.vol.as_ref().ok_or("no volume yet")?.surface(Cut { level: level as u8, top, bottom, speck });
+        let mut o = bytes(&p, f32::to_le_bytes);
+        s.split = o.len();
+        o.extend(bytes(&i, u32::to_le_bytes));
+        Ok(o)
+    })
+}
+/// The bed as depth in metres per column, NaN where there is none.
+#[no_mangle] pub extern "C" fn bed() -> u32 {
+    run(|s| { let v = s.vol.as_ref().ok_or("no volume yet")?;
+        Ok(v.bed.iter().flat_map(|b| (if *b == NO_BED { f32::NAN } else { (v.spec.from + (*b as f64 + 0.5) * v.spec.dz) as f32 }).to_le_bytes()).collect()) })
+}
+#[no_mangle] pub extern "C" fn plan(top: f64, bottom: f64) -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.plan(top, bottom))) }
+/// How many voxels in a depth range below the bed have each strength, 0 to 255, as u32.
+#[no_mangle] pub extern "C" fn histogram(top: f64, bottom: f64) -> u32 {
+    run(|s| {
+        let mut h = [0u32; 256];
+        for v in s.vol.as_ref().ok_or("no volume yet")?.cut(Cut { level: 1, top, bottom, speck: 0 }) { h[v as usize] += 1; }
+        Ok(bytes(&h, u32::to_le_bytes))
+    })
+}

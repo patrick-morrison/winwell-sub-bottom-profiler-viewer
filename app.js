@@ -1,0 +1,453 @@
+import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
+import { drawSection, reference, relief, ruler, strength, nice, metres } from './figure.js';
+import { makeSite, onBlack } from './site3d.js';
+import { palettes, colour } from './palettes.js';
+
+const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
+
+// ---- engine -------------------------------------------------------------
+// One worker owns the volume. A few more prepare sections ahead of time.
+function engine() {
+  const w = new Worker(`worker.js${new URL(import.meta.url).search}`), waiting = new Map(); let n = 0;
+  w.onmessage = ({ data: d }) => { if (d.progress) return say(`Building 3D, ${Math.round(d.progress * 100)}%`); const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
+  w.onerror = e => say(`The reader stopped: ${e.message}`, true);
+  return (what, args) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }); });
+}
+const ask = engine(), pool = Array.from({ length: Math.max(2, Math.min(5, (navigator.hardwareConcurrency || 4) - 2)) }, () => ({ ask: engine(), busy: false }));
+function say(t, bad) { $('status').textContent = t; $('status').classList.toggle('bad', !!bad); }
+const attempt = f => async (...a) => { try { return await f(...a); } catch (e) { console.error(e); say(e.message, true); } };
+/** Runs f now, and once more at the end if it was asked again meanwhile. */
+function latest(f) {
+  let running = null, again = false;
+  return () => { if (running) again = true; else running = (async () => { try { do { again = false; await f(); } while (again); } catch (e) { console.error(e); say(e.message, true); } finally { running = null; } })(); return running; };
+}
+/** At most once per screen refresh. */
+function frameOnce(f) { let due = 0; return () => { due ||= requestAnimationFrame(() => { due = 0; f(); }); }; }
+function download(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 5000); }
+const slug = s => s.replace(/[^\w\-]+/g, '_');
+
+// ---- state --------------------------------------------------------------
+const lines = [];
+let now = null, frame = null, home = null, tool = 'crop', draft = null;
+let map = null, fit = null, crossMap = null, spans = [];
+let sea = false, seaMap = null, lift = 0;
+let volume = null, site = null, wantBuild = false;
+const siteName = () => $('site').value.trim() || 'Site';
+const filters = () => [$('f-band').checked ? 5 : 0, $('f-band').checked ? 15 : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
+const filterKey = () => JSON.stringify([filters(), val('hf')]);
+const view = () => document.body.dataset.view;
+
+function show(v) {
+  document.body.dataset.view = v;
+  for (const b of all('nav button')) b.setAttribute('aria-pressed', b.dataset.go === v);
+  if (v === 'lines') { map?.resize(); paint(); }
+}
+const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); } else show(lines.length ? 'lines' : 'start'); });
+for (const b of all('nav button')) b.onclick = () => go(b.dataset.go);
+
+// ---- files --------------------------------------------------------------
+const addFiles = attempt(async list => {
+  list = [...list];
+  const raw = list.filter(f => /\.raw$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
+  let other = list.find(f => /\.sbpv$/i.test(f.name)), seaFile = null;
+  // Four numbers a row is a sub-bottom export; three is multibeam.
+  for (const f of text) {
+    const rows = (await f.slice(0, 4000).text()).split('\n').slice(0, -1).map(l => l.trim().split(/[\s,;]+/)).filter(p => p.length > 2 && p.every(q => q !== '' && Number.isFinite(+q)));
+    if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) other ||= f; else seaFile ||= f; }
+  }
+  if (!raw.length && !other && !seaFile) throw new Error('No .raw or X Y Z text files there');
+  if (seaFile) { say('Reading the multibeam'); await ask('seabed', { file: seaFile }); sea = true; }
+  if (raw.length) await addRaw(raw);
+  else if (seaFile) {
+    if (lines.length) { await gridSea(); paint(); say(seaMap ? 'Multibeam added' : 'The multibeam does not cover these lines', !seaMap); }
+    else if (!volume) say('Multibeam is ready. Now add lines from the same site.');
+    if (volume) { await seaIn3D(); cut(); if (!lines.length) say($('s-seabox').hidden ? 'The multibeam does not cover this site' : 'Multibeam added', $('s-seabox').hidden); }
+  }
+  if (other) await openVolume(other, other.name.replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
+});
+async function addRaw(raw) {
+  const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
+  await Promise.all(pool.map(async w => {
+    while (next < todo.length) {
+      const i = next++, file = todo[i], id = first + i;
+      try {
+        const m = await w.ask('add', { id, file }), a = m.fixes[0], b = m.fixes.at(-1); let run = 0;
+        const path = m.fixes.map((f, k) => { if (k) run += Math.hypot(f[3] - m.fixes[k - 1][3], f[4] - m.fixes[k - 1][4]); return [run, f[3], f[4]]; });
+        lines.push({ id, file, name: file.name, run: m.time.replaceAll(':', '') || file.name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 });
+      } catch (e) { bad.push(`${file.name}: ${e.message}`); }
+      say(`Reading ${++done} of ${todo.length}`);
+    }
+  }));
+  if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
+  lines.sort((a, b) => a.name.localeCompare(b.name));
+  if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
+  all('nav button').forEach(b => { b.disabled = false; });
+  crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
+  say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
+  await drawMap(); await gridSea(); wantBuild = true; pump();
+}
+for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+let drags = 0;
+addEventListener('dragenter', e => { e.preventDefault(); drags++; document.body.classList.add('dragging'); });
+addEventListener('dragleave', () => { if (--drags <= 0) { drags = 0; document.body.classList.remove('dragging'); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', async e => {
+  e.preventDefault(); drags = 0; document.body.classList.remove('dragging');
+  const roots = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean), flat = [...e.dataTransfer.files], out = [];
+  const walk = async n => { if (n.isFile) out.push(await new Promise((y, x) => n.file(y, x))); else { const r = n.createReader(); for (;;) { const k = await new Promise((y, x) => r.readEntries(y, x)); if (!k.length) break; for (const c of k) await walk(c); } } };
+  if (roots.length) { for (const r of roots) await walk(r); addFiles(out); } else addFiles(flat);
+});
+
+function listLines() {
+  $('list').replaceChildren(...lines.map(l => {
+    const li = document.createElement('li'), c = document.createElement('input'), b = document.createElement('button'), s = document.createElement('span');
+    c.type = 'checkbox'; c.checked = l.on; c.title = 'Use in 3D'; c.setAttribute('aria-label', `Use ${l.run} in 3D`); c.onchange = () => { l.on = c.checked; crossMap = null; li.classList.toggle('off', !l.on); paintTracks(); total(); };
+    b.textContent = l.run; s.textContent = `${Math.round(l.length)} m`; b.append(s); b.onclick = () => pick(l); li.classList.toggle('off', !l.on); li.append(c, b); l.row = li; return li;
+  })); total();
+}
+function total() { const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
+function pick(l) {
+  if (now) now.row?.setAttribute('aria-current', false);
+  now = l; draft = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
+  setDepth(); marks(); paintNow(); pump(); detail(); paint(); showFence();
+}
+function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, lines.indexOf(now) + by))]); }
+
+// ---- section images -----------------------------------------------------
+const ready = l => l?.image?.key === filterKey();
+/** Gives every idle worker the nearest line that is not prepared yet. */
+function pump() {
+  const key = filterKey(), at = lines.indexOf(now);
+  for (const w of pool) {
+    if (w.busy) continue;
+    let best = null, d = Infinity;
+    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d) { best = l; d = k; } });
+    if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
+    const l = best; l.asked = key; w.busy = true;
+    w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: Math.min(1200, l.pings) })
+      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols: Math.min(1200, l.pings), rows: l.samples, dz: l.dz, a: 0, b: l.length }; if (l === now) { if (!home) firstDepth(l.image); paint(); showFence(); } })
+      .catch(e => { if (l === now) say(e.message, true); }).finally(() => { w.busy = false; pump(); });
+  }
+}
+/** Sharper columns for a cropped part. The whole-line image stands in until they arrive. */
+const detail = latest(async () => {
+  const l = now, c = l?.crop, key = filterKey(); if (!c || c.b - c.a > 0.7 * l.length) return;
+  const m = (c.b - c.a) * 0.25, a = Math.max(0, c.a - m), b = Math.min(l.length, c.b + m); if (l.close?.key === key && l.close.a <= c.a && l.close.b >= c.b && l.close.b - l.close.a < 2.5 * (c.b - c.a)) return;
+  const cols = Math.min(1600, Math.max(50, Math.round(l.pings * (b - a) / l.length))), w = pool.find(q => !q.busy) || pool[0];
+  const img = new Uint8Array(await w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols, a: a / l.length, b: b / l.length }));
+  if (key === filterKey()) { l.close = { key, img, cols, rows: l.samples, dz: l.dz, a, b }; if (l === now) paint(); }
+});
+/** Opening depth range: around the sharpest jump from quiet to loud below 0.5 m. */
+function firstDepth(s) {
+  const d = [], a = Math.ceil(0.5 / s.dz) + 4, w = Math.round(0.3 / s.dz);
+  for (let x = 0; x < s.cols; x += 8) {
+    let best = 0, at = 0, sum = 0; const v = y => strength[s.img[Math.max(0, y) * s.cols + x]];
+    for (let y = a - w; y < a; y++) sum += v(y);
+    for (let y = a; y < s.rows; y++) { const e = v(y), r = e / (sum / w + 30) * Math.sqrt(e); if (r > best) { best = r; at = y; } sum += e - v(y - w); }
+    d.push((at - 4) * s.dz);
+  }
+  d.sort((p, q) => p - q); const q = p => d[Math.floor((d.length - 1) * p)];
+  home = [Math.max(0.5, Math.floor((q(0.1) - 0.7) * 2) / 2), Math.min(Math.floor(s.rows * s.dz), Math.ceil((q(0.9) + 2) * 2) / 2)]; setDepth();
+}
+const range = () => now.crop || { a: 0, b: now.length, from: home[0], to: home[1] };
+function setDepth() { if (!now || !home) return; const r = range(); $('from').value = +r.from.toFixed(2); $('to').value = +r.to.toFixed(2); }
+
+function options(l, scale, bare) {
+  const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
+  if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
+  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), floor: val('floor'), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, run ${l.run}` };
+}
+const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
+const paint = frameOnce(() => {
+  const c = $('sec'), k = devicePixelRatio; if (!now?.image || !home || !c.clientWidth || view() !== 'lines') return;
+  const w = Math.round(c.clientWidth * k), h = Math.round(c.clientHeight * k); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const o = options(now, k); frame = drawSection(c, sharp(now, o), o); frame.k = k;
+});
+new ResizeObserver(paint).observe($('secbox'));
+for (const id of ['palette', 'gain', 'floor', 'l-sea', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
+for (const [id, k] of [['from', 0], ['to', 1]]) $(id).addEventListener('input', () => {
+  const v = val(id), other = k ? range().from : range().to; if (!home || $(id).value === '' || (k ? v < other + 0.1 : v > other - 0.1)) return;
+  if (now.crop) now.crop[k ? 'to' : 'from'] = v; else home[k] = v; paint(); showFence();
+});
+const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': true, 'f-stack': 3, 'f-noise': 1, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
+$('f-reset').onclick = () => { for (const [k, v] of Object.entries(DEFAULTS)) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
+for (const e of $('filters').querySelectorAll('input,select')) {
+  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = e.id === 'f-stack' ? e.value : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
+  tell(); e.addEventListener('input', () => { tell(); if (/^f-|^hf$/.test(e.id)) { pump(); detail(); } });
+}
+addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
+
+// ---- section tools ------------------------------------------------------
+for (const b of all('[data-tool]')) b.onclick = () => { tool = b.dataset.tool; for (const q of all('[data-tool]')) q.setAttribute('aria-pressed', q === b); };
+function marks() { $('full').hidden = !now?.crop; $('clear').hidden = !now?.labels.length && !now?.measures.length; }
+function crop(c) { now.crop = c; setDepth(); marks(); paintNow(); paint(); detail(); }
+$('full').onclick = () => crop(null); $('sec').ondblclick = () => { if (tool === 'crop') crop(null); };
+$('clear').onclick = () => { now.labels = []; now.measures = []; marks(); paint(); };
+/** Where the pointer is: pixels in the box, metres along, metres deep. */
+function under(e, clamp) {
+  if (!frame || !now?.image) return null; const r = $('sec').getBoundingClientRect(), k = frame.k; let x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
+  if (clamp) { x = Math.max(frame.l, Math.min(frame.l + frame.w, x)); y = Math.max(frame.t, Math.min(frame.t + frame.h, y)); } else if (x < frame.l || y < frame.t || x > frame.l + frame.w || y > frame.t + frame.h) return null;
+  return { m: frame.m(x), d: frame.d(y), x: x / k, y: y / k };
+}
+let from = null;
+$('sec').onpointerdown = e => { const p = under(e); if (!p || e.button) return; if (tool !== 'label') { from = p; $('sec').setPointerCapture(e.pointerId); } };
+$('sec').onpointermove = e => {
+  const p = under(e, from), t = $('tip'); t.style.display = p && !from ? 'block' : 'none'; showSpot(p); if (!p) return;
+  if (from && tool === 'measure') { draft = { a: from, b: p }; paint(); return; }
+  if (from) { const b = $('box').style; b.display = 'block'; b.left = `${Math.min(from.x, p.x)}px`; b.top = `${Math.min(from.y, p.y)}px`; b.width = `${Math.abs(p.x - from.x)}px`; b.height = `${Math.abs(p.y - from.y)}px`; return; }
+  t.textContent = `${p.m.toFixed(1)} m along, ${p.d.toFixed(2)} m deep`; t.style.left = `${Math.min(p.x + 14, $('sec').clientWidth - 170)}px`; t.style.top = `${Math.min(p.y + 14, $('sec').clientHeight - 26)}px`;
+};
+$('sec').onpointerup = e => {
+  const p = under(e, true), a = from; from = null; $('box').style.display = 'none'; if (!a || !p) return;
+  const w = Math.abs(p.x - a.x), h = Math.abs(p.y - a.y);
+  if (tool === 'measure') { draft = null; if (Math.hypot(w, h) > 4) now.measures.push({ a, b: p }); marks(); paint(); return; }
+  if (Math.max(w, h) < 8) return; const r = range();
+  // A thin drag crops one way only.
+  crop({ a: w < 12 ? r.a : Math.min(a.m, p.m), b: w < 12 ? r.b : Math.max(a.m, p.m), from: h < 12 ? r.from : Math.min(a.d, p.d), to: h < 12 ? r.to : Math.max(a.d, p.d) });
+};
+$('sec').onpointercancel = () => { from = draft = null; $('box').style.display = 'none'; paint(); };
+$('sec').onpointerleave = () => { $('tip').style.display = 'none'; showSpot(null); };
+$('sec').addEventListener('wheel', e => {
+  const p = under(e); if (!p) return; e.preventDefault(); const r = { ...range() }, deep = now.samples * now.dz, fitIn = (a, b, lo, hi) => { const w = Math.min(b - a, hi - lo); a = Math.max(lo, Math.min(hi - w, a)); return [a, a + w]; };
+  if (e.ctrlKey || e.metaKey) { const k = Math.exp(Math.max(-40, Math.min(40, e.deltaY)) * 0.01), z = (v, lo, hi) => [v - (v - lo) * k, v + (hi - v) * k]; if ((r.b - r.a) * k < 0.5 && k < 1) return; [r.a, r.b] = z(p.m, r.a, r.b); [r.from, r.to] = z(p.d, r.from, r.to); }
+  else { if (!now.crop) return; const x = e.deltaX / frame.w * frame.k * (r.b - r.a), y = e.deltaY / frame.h * frame.k * (r.to - r.from); r.a += x; r.b += x; r.from += y; r.to += y; }
+  [r.a, r.b] = fitIn(r.a, r.b, 0, now.length); [r.from, r.to] = fitIn(r.from, r.to, 0, deep);
+  crop(r.b - r.a >= now.length * 0.999 && r.to - r.from >= home[1] - home[0] ? null : r);
+}, { passive: false });
+$('sec').onclick = e => {
+  const p = under(e); if (tool !== 'label' || !p || $('secbox').querySelector(':scope>input')) return;
+  const i = document.createElement('input'), l = now; i.placeholder = 'Label, then Enter'; i.setAttribute('aria-label', 'Label text'); i.style.left = `${Math.min(p.x, $('sec').clientWidth - 180)}px`; i.style.top = `${p.y}px`; $('secbox').append(i); i.focus();
+  let done = false; const end = keep => { if (done) return; done = true; if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
+  i.onkeydown = k => { if (k.key === 'Enter') end(true); if (k.key === 'Escape') end(false); }; i.onblur = () => end(true);
+};
+function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${l.run}.png`); done(); }); }); }
+$('savefig').onclick = () => { if (now?.image) saveFigure(now); };
+$('saveall').onclick = attempt(async () => {
+  const on = lines.filter(l => l.on); $('saveall').disabled = true;
+  try { for (const [i, l] of on.entries()) { say(`Saving figure ${i + 1} of ${on.length}`); for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (l.image) await saveFigure(l); await new Promise(r => setTimeout(r, 150)); } say(`Saved ${on.length} figures`); } finally { $('saveall').disabled = false; }
+});
+
+// ---- map ----------------------------------------------------------------
+/** Least-squares plane from metres to degrees, so no projection library is needed at site scale. */
+function fitCoordinates() {
+  const p = lines.flatMap(l => l.fixes); if (p.length < 3) { fit = null; return; }
+  const m = i => p.reduce((a, q) => a + q[i], 0) / p.length, [x0, y0, u0, v0] = [m(3), m(4), m(1), m(2)]; let xx = 0, xy = 0, yy = 0, xu = 0, yu = 0, xv = 0, yv = 0;
+  for (const q of p) { const x = q[3] - x0, y = q[4] - y0, u = q[1] - u0, v = q[2] - v0; xx += x * x; xy += x * y; yy += y * y; xu += x * u; yu += y * u; xv += x * v; yv += y * v; }
+  const D = xx * yy - xy * xy; if (D < 1e-6) { fit = null; return; }
+  const [a, b, c, d] = [(xu * yy - yu * xy) / D, (yu * xx - xu * xy) / D, (xv * yy - yv * xy) / D, (yv * xx - xv * xy) / D];
+  fit = { ll: (e, n) => [u0 + a * (e - x0) + b * (n - y0), v0 + c * (e - x0) + d * (n - y0)], en: (lo, la) => { const u = lo - u0, v = la - v0, q = a * d - b * c; return [x0 + (u * d - v * b) / q, y0 + (v * a - u * c) / q]; } };
+}
+const FC = f => ({ type: 'FeatureCollection', features: f }), LINE = (c, p = {}) => ({ type: 'Feature', properties: p, geometry: { type: 'LineString', coordinates: c } });
+const paintTracks = () => map?.getSource('tracks')?.setData(FC(lines.filter(l => l.fixes.length > 1).map(l => LINE(l.fixes.map(f => [f[1], f[2]]), { id: l.id, on: l.on }))));
+const FADE = k => ['case', ['get', 'on'], 0.85 * k, 0.25 * k];
+const paintNow = frameOnce(() => {
+  if (!map?.getLayer('now') || !now) return; const c = now.crop;
+  map.setFilter('now', ['==', ['get', 'id'], now.id]); map.setPaintProperty('now', 'line-width', c ? 1.5 : 3);
+  const n = 40; map.getSource('part').setData(FC(c && fit ? [LINE(Array.from({ length: n + 1 }, (_, i) => along(now, c.a + (c.b - c.a) * i / n)))] : []));
+});
+/** Longitude and latitude a distance along a line. */
+function along(l, m) { const p = l.path, f = l.fixes; let i = 1; while (i < p.length - 1 && p[i][0] < m) i++; const d = p[i][0] - p[i - 1][0], t = d ? Math.max(0, Math.min(1, (m - p[i - 1][0]) / d)) : 0; return [f[i - 1][1] + t * (f[i][1] - f[i - 1][1]), f[i - 1][2] + t * (f[i][2] - f[i - 1][2])]; }
+async function drawMap() {
+  const b = new maplibregl.LngLatBounds(), a = fit && lines.some(l => l.on) ? area('auto') : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * 0.3;
+  // Open on the busiest part of the survey, not on the run out to it.
+  if (a?.every(Number.isFinite)) { b.extend(fit.ll(a[0] - m, a[1] - m)); b.extend(fit.ll(a[2] + m, a[3] + m)); } else for (const l of lines) for (const f of l.fixes) b.extend([f[1], f[2]]);
+  if (map) { paintTracks(); paintNow(); map.fitBounds(b, { padding: 20, animate: false }); return; }
+  map = new maplibregl.Map({
+    container: 'map', bounds: b, fitBoundsOptions: { padding: 20 }, maxZoom: 24, attributionControl: { compact: false }, canvasContextAttributes: { preserveDrawingBuffer: true },
+    style: { version: 8, sources: { photo: { type: 'raster', tileSize: 256, maxzoom: 19, tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], attribution: 'Imagery: Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': '#dfe5e8' } }, { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-saturation': -0.35 } }] },
+  });
+  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true })); map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
+  map.on('error', e => { if (e.sourceId !== 'photo') console.warn(e.error?.message); });
+  await new Promise(r => { map.once('style.load', r); });
+  for (const s of ['tracks', 'part', 'rule', 'spot']) map.addSource(s, { type: 'geojson', data: FC([]) });
+  const O = '#ff6a3d', round = { 'line-cap': 'round', 'line-join': 'round' };
+  map.addLayer({ id: 'tracks', type: 'line', source: 'tracks', paint: { 'line-color': '#fff', 'line-width': 1.2, 'line-opacity': FADE(1) } });
+  map.addLayer({ id: 'now', type: 'line', source: 'tracks', filter: ['==', ['get', 'id'], -1], layout: round, paint: { 'line-color': O, 'line-width': 3 } });
+  map.addLayer({ id: 'part', type: 'line', source: 'part', layout: round, paint: { 'line-color': O, 'line-width': 5 } });
+  map.addLayer({ id: 'rule', type: 'line', source: 'rule', layout: round, paint: { 'line-color': '#fff', 'line-width': 5 } });
+  map.addLayer({ id: 'rule2', type: 'line', source: 'rule', layout: round, paint: { 'line-color': '#17202a', 'line-width': 2 } });
+  map.addLayer({ id: 'hit', type: 'line', source: 'tracks', paint: { 'line-width': 12, 'line-opacity': 0 } });
+  map.addLayer({ id: 'spot', type: 'circle', source: 'spot', paint: { 'circle-radius': 6, 'circle-color': O, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+  map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring) pick(l); });
+  map.on('mouseenter', 'hit', () => { if (!measuring) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring) map.getCanvas().style.cursor = ''; });
+  let a0 = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if (measuring && !(e.points?.length > 1)) { e.preventDefault(); a0 = at(e); } }, over = e => { if (a0) paintRules([a0, at(e)]); }, up = e => { if (!a0) return; const r = [a0, at(e)]; a0 = null; if (distance(r) > 0.05) spans.push(r); paintRules(); };
+  map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
+  paintTracks(); paintNow();
+}
+const spotAt = frameOnce(() => map?.getSource('spot')?.setData(FC(spot && now ? [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: along(now, spot.m) } }] : [])));
+let spot = null; function showSpot(p) { if (!p && !spot) return; spot = p; spotAt(); }
+
+// Measuring on the map.
+let measuring = false, tags = [];
+const distance = ([a, b]) => new maplibregl.LngLat(...a).distanceTo(new maplibregl.LngLat(...b));
+function ruleText(r) { const [a, b] = r, w = Math.cos(a[1] * Math.PI / 180), d = distance(r), t = (Math.atan2((b[0] - a[0]) * w, b[1] - a[1]) * 180 / Math.PI + 360) % 360; return `${d < 100 ? d.toFixed(2) : d.toFixed(0)} m, ${String(Math.round(t) % 360).padStart(3, '0')}°`; }
+function paintRules(extra) {
+  const r = extra ? [...spans, extra] : spans; map.getSource('rule').setData(FC(r.map(q => LINE(q))));
+  while (tags.length > r.length) tags.pop().remove();
+  r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); });
+}
+$('m-measure').onclick = () => { if (!map) return; measuring = !measuring; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } };
+$('savemap').onclick = () => {
+  if (!map) return; map.once('render', () => {
+    const s = map.getCanvas(), c = document.createElement('canvas'), k = devicePixelRatio; c.width = s.width; c.height = s.height; const g = c.getContext('2d'); g.drawImage(s, 0, 0);
+    const px = q => { const p = map.project(q); return [p.x * k, p.y * k]; }; for (const r of spans) ruler(g, k, px(r[0]), px(r[1]), ruleText(r));
+    const h = map.getContainer().clientHeight / 2, per = map.unproject([0, h]).distanceTo(map.unproject([100, h])) / 100 / k, bar = nice(c.width / 6 * per), w = bar / per, x = 24 * k, b = c.height - 24 * k;
+    g.fillStyle = '#fff'; g.fillRect(x - 10 * k, b - 26 * k, w + 20 * k, 36 * k); g.strokeStyle = g.fillStyle = '#17202a'; g.lineWidth = 2 * k; g.beginPath(); g.moveTo(x, b); g.lineTo(x + w, b); g.stroke(); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText(metres(bar), x + w / 2, b - 8 * k);
+    g.save(); g.translate(c.width - 34 * k, 44 * k); g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 20 * k, 0, 7); g.fill(); g.rotate(-map.getBearing() * Math.PI / 180); g.fillStyle = '#17202a'; g.beginPath(); g.moveTo(0, -14 * k); g.lineTo(6 * k, 2 * k); g.lineTo(-6 * k, 2 * k); g.fill(); g.fillText('N', 0, 14 * k); g.restore();
+    g.font = `${10 * k}px system-ui`; g.textAlign = 'right'; g.fillStyle = '#fff'; g.fillText('Imagery: Esri, Maxar, Earthstar Geographics', c.width - 8 * k, c.height - 8 * k);
+    c.toBlob(o => download(URL.createObjectURL(o), `${slug(siteName())}_map.png`));
+  }); map.triggerRepaint();
+};
+/** Lays a picture over an area given as east and north corners. */
+function overlay(id, picture, e, before) {
+  const url = picture.toDataURL(), coordinates = [[e[0], e[3]], [e[2], e[3]], [e[2], e[1]], [e[0], e[1]]].map(q => fit.ll(...q));
+  if (map.getSource(id)) map.getSource(id).updateImage({ url, coordinates }); else { map.addSource(id, { type: 'image', url, coordinates }); map.addLayer({ id, type: 'raster', source: id, paint: { 'raster-fade-duration': 0 } }, before); }
+}
+const slice = latest(async () => {
+  const ok = volume?.source === 'lines' && fit && map?.getLayer('now'), top = val('slice'); $('slicebox').hidden = !ok; if (map?.getLayer('tracks')) map.setPaintProperty('tracks', 'line-opacity', FADE(ok && top ? 0.3 : 1));
+  $('sliceout').textContent = top ? `${Math.round(top * 100)}–${Math.round(top * 100 + 10)} cm` : 'off';
+  if (ok && top) {
+    const { nx, ny, cell, area: a } = volume.info, b = new Uint8Array(await ask('plan', { top, bottom: top + 0.1 })), c = document.createElement('canvas'); c.width = nx; c.height = ny; const g = c.getContext('2d'), im = g.createImageData(nx, ny);
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const v = b[(ny - 1 - y) * nx + x], t = v / 255; if (v) im.data.set([...colour(palettes.magma, t), 255 * Math.min(1, 0.25 + t * 1.3)], (y * nx + x) * 4); }
+    g.putImageData(im, 0, 0); overlay('slice', c, [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'now');
+  }
+  if (map?.getLayer('slice')) map.setLayoutProperty('slice', 'visibility', ok && top ? 'visible' : 'none');
+});
+$('slice').oninput = slice;
+
+// ---- multibeam ----------------------------------------------------------
+const mid = v => { v = v.filter(Number.isFinite).sort((a, b) => a - b); return v[v.length >> 1]; };
+const heightAt = (s, e, n) => { const x = Math.round((e - s.area[0]) / s.cell), y = Math.round((n - s.area[1]) / s.cell); return x < 0 || y < 0 || x >= s.nx || y >= s.ny ? NaN : s.z[y * s.nx + x]; };
+async function gridSea() {
+  seaMap = sea && lines.length ? await ask('seagrid', { area: area('all') }) : null; for (const l of lines) l.under = null;
+  for (const id of ['seabox', 'sealine']) $(id).hidden = !seaMap;
+  if (seaMap && fit && map?.getLayer('tracks')) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); }
+  seaShown(); paint();
+}
+const seaShown = () => { if (map?.getLayer('sea')) map.setLayoutProperty('sea', 'visibility', seaMap && $('m-sea').checked ? 'visible' : 'none'); };
+$('m-sea').onchange = seaShown;
+/** The multibeam under a line, moved up or down as a whole to sit on this line's own riverbed. */
+function profile(l) {
+  if (!seaMap) return null; const s = l.image, key = `${s.key} ${home}`; if (l.under?.key === key) return l.under.p;
+  const p = l.path, total = p.at(-1)?.[0], out = []; l.under = { key, p: null }; if (!total) return null;
+  for (let i = 1; i < p.length; i++) { const n = Math.max(1, Math.round((p[i][0] - p[i - 1][0]) / 0.2)); for (let k = 0; k < n; k++) { const q = p[i].map((v, c) => p[i - 1][c] + k / n * (v - p[i - 1][c])); out.push([q[0] / total * l.length, -heightAt(seaMap, q[1], q[2])]); } }
+  // First return in each column, against the usual strength of the bed.
+  const a = Math.max(0, Math.round(home[0] / s.dz) + 4), b = Math.min(s.rows, Math.round(home[1] / s.dz) + 4), cols = out.map(q => Math.min(s.cols - 1, Math.floor(q[0] / l.length * s.cols))), v = (y, c) => strength[s.img[y * s.cols + c]];
+  const peaks = cols.map(c => { let m = 0; for (let y = a; y < b; y++) m = Math.max(m, v(y, c)); return m; }), usual = mid([...peaks]);
+  const gap = mid(out.map((q, i) => { const lim = 0.4 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - 4) * s.dz - q[1]; return NaN; }));
+  return l.under.p = Number.isFinite(gap) ? out.map(q => [q[0], q[1] + gap]) : null;
+}
+async function seaIn3D() {
+  const s = sea ? await ask('seagrid', { area: volume.info.area }) : null, box = $('s-seabox'), i = volume.info; volume.seaNote = ''; box.hidden = true; site.setSea(null); if (!s) return;
+  const gap = []; for (let y = 0; y < i.ny; y += 3) for (let x = 0; x < i.nx; x += 3) gap.push(-volume.bed[y * i.nx + x] - heightAt(s, i.area[0] + x * i.cell, i.area[1] + y * i.cell));
+  lift = mid(gap); if (!Number.isFinite(lift)) return; box.hidden = false; site.setSea(s, relief(s), lift);
+  volume.seaNote = `Multibeam moved ${lift < 0 ? 'down' : 'up'} ${Math.abs(lift).toFixed(2)} m to sit on this riverbed. The two then differ by ${Math.round(mid(gap.map(g => Math.abs(g - lift))) * 100)} cm (median).`; about();
+}
+
+// ---- volume -------------------------------------------------------------
+/** Metre squares and how many lines cross each. */
+function crossings() {
+  const m = new Map(); for (const l of lines) if (l.on) { const seen = new Set(); for (let i = 1; i < l.path.length; i++) { const a = l.path[i - 1], b = l.path[i], n = Math.max(1, Math.ceil(b[0] - a[0])); for (let k = 0; k <= n; k++) seen.add(`${Math.round(a[1] + (b[1] - a[1]) * k / n)},${Math.round(a[2] + (b[2] - a[2]) * k / n)}`); } for (const s of seen) m.set(s, (m.get(s) || 0) + 1); }
+  return m;
+}
+function crossing(l) { crossMap ||= crossings(); let s = 0; for (const f of l.fixes) s += crossMap.get(`${Math.round(f[3])},${Math.round(f[4])}`) || 0; return s / l.fixes.length; }
+function area(kind) {
+  const box = p => p.reduce((b, q) => [Math.min(b[0], q[0]), Math.min(b[1], q[1]), Math.max(b[2], q[0]), Math.max(b[3], q[1])], [Infinity, Infinity, -Infinity, -Infinity]);
+  if (kind === 'map' && fit && map) { const b = map.getBounds(); return box([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()], [b.getWest(), b.getNorth()], [b.getEast(), b.getSouth()]].map(q => fit.en(...q))); }
+  if (kind === 'auto') {
+    // Smooth the counts over 5 m, then keep squares at least 35% as busy as the busiest, or
+    // busier still where lines are spread thin, until the area is no more than 60 m across.
+    crossMap ||= crossings(); const s = new Map(); for (const [k, n] of crossMap) { const [x, y] = k.split(',').map(Number); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const q = `${x + i},${y + j}`; s.set(q, (s.get(q) || 0) + n); } }
+    const top = [...s.values()].reduce((a, b) => Math.max(a, b), 0); let b; for (let t = 0.35; t < 1; t += 0.05) { b = box([...s].filter(q => q[1] >= t * top).map(q => q[0].split(',').map(Number))); if (Math.max(b[2] - b[0], b[3] - b[1]) <= 56) break; } return [b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2];
+  }
+  return box(lines.filter(l => l.on).flatMap(l => l.path.map(p => [p[1], p[2]])));
+}
+/** Builds the 3D again only if the lines, filters or area have changed. */
+const ensureVolume = latest(async () => {
+  const on = lines.filter(l => l.on); if (!on.length || !home) return;
+  // Larger voxels where the area would otherwise need too much memory.
+  const a = area($('b-area').value), size = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c * (home[1] - home[0]) / 0.02, cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && size(c) < 4e7) || 10;
+  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]); if (volume?.key === key) return;
+  const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); await setVolume(info, siteName(), 'lines', key); say('');
+});
+for (const id of ['b-area', 'b-cell', 'b-reach']) $(id).onchange = ensureVolume;
+const openVolume = attempt(async (file, name) => { say('Opening'); const info = await ask(/\.sbpv$/i.test(file.name) ? 'load' : 'ascii', { file }); document.querySelector('[data-go=site]').disabled = false; show('site'); await setVolume(info, name, 'file'); say(''); });
+async function setVolume(info, name, source, key) {
+  site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key }; const own = source === 'lines';
+  volume.bed = new Float32Array(await ask('bed')); site.setVolume(info, volume.bed);
+  $('rebuild').hidden = $('s-fencebox').hidden = $('linekeys').hidden = !own; if (!own) $('s-fence').checked = false;
+  // Send the graphics card about a million of the strongest points; it does the cutting from there.
+  const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
+  site.setPoints(await ask('base', { level: Math.min(low, 254) })); $('v-level').min = Math.min(0.95, low / 255);
+  if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = k / 255; }
+  await seaIn3D(); about(); showFence(); cut(); slice();
+}
+function about() {
+  const i = volume.info, own = i.pings > 0; $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm voxels.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
+}
+function limits() { const top = val('v-top'); return { level: Math.max(1, Math.round(val('v-level') * 255)), top, bottom: Math.max(top + 0.05, val('v-bottom')) }; }
+/** Instant part of a cut, done by the graphics card. */
+function cut() {
+  if (!volume) return; const l = limits(), n = val('v-speck');
+  site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked });
+  site.style({ level: (l.level - 1) / 254 - 1e-4, top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
+  tell(l, n); refine();
+}
+/** Slower part: which bodies are specks, and the surfaces. */
+let refined = '';
+const refine = latest(async () => {
+  const l = limits(), k = JSON.stringify([volume.key, volume.name, l]); if (refined !== k) { site.setBodies(await ask('bodies', l)); refined = k; }
+  if ($('s-surface').checked) { const q = `${JSON.stringify([volume.key, volume.name, limits()])} ${val('v-speck')}`; if (volume.meshKey !== q) { const m = await ask('surface', { ...limits(), speck: 2 ** val('v-speck') }); site.setSurface(m); volume.meshKey = q; } }
+});
+const cm = v => `${Math.round(v * 100)} cm`;
+function tell(l, n) {
+  for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`]]) $(id).nextElementSibling.textContent = t;
+  const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, run ${now.run}` : volume.name;
+  const k = `${p} ${depth} ${depth ? `${l.top} ${l.bottom}` : ''}`; if (tell.k === k) return; tell.k = k;
+  const c = document.createElement('canvas'); c.width = 256; c.height = 1; const g = c.getContext('2d'), q = palettes[p === 'grey' ? 'greyOnBlack' : p]; for (let i = 0; i < 256; i++) { g.fillStyle = `rgb(${colour(q, onBlack(i / 255)).map(Math.round)})`; g.fillRect(i, 0, 1, 1); }
+  const d = document.createElement('div'); d.innerHTML = depth ? `<span>${cm(l.top)}</span><span>below bed</span><span>${cm(l.bottom)}</span>` : '<span>Weaker</span><span>Stronger</span>'; $('key').replaceChildren(c, d);
+}
+const cutSoon = frameOnce(cut);
+for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 's-points', 's-surface', 's-bed', 's-sea']) $(id).addEventListener('input', cutSoon);
+$('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
+/** The current line as a curtain in the 3D. */
+const showFence = frameOnce(() => {
+  if (!site || volume?.source !== 'lines' || !$('s-fence').checked || !now?.image || !home || view() !== 'site') return;
+  const c = document.createElement('canvas'); c.width = now.image.cols; c.height = 400; const o = options(now, 1, true); drawSection(c, now.image, o); site.setFence(now.path, c, o.from, o.to); $('volname').textContent = `${volume.name}, run ${now.run}`;
+});
+$('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclick = () => site?.view('side', true); $('v-reset').onclick = () => site?.view('home', true);
+$('v-image').onclick = () => download(site.image(), `${slug(volume.name)}_3d.png`);
+$('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob([await ask('save')])), `${slug(volume.name)}.sbpv`));
+
+// ---- keys ---------------------------------------------------------------
+addEventListener('keydown', e => {
+  if (!e.target.matches) return;
+  if (e.key === 'Escape' && now?.crop && view() === 'lines' && !e.target.matches('input')) crop(null);
+  if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
+  const by = /Down|Right/.test(e.key) ? 1 : -1;
+  if (view() === 'lines') { e.preventDefault(); step(by); }
+  if (view() === 'site' && volume) {
+    e.preventDefault();
+    if (/Up|Down/.test(e.key)) { $('v-top').value = val('v-top') + by * 0.05; if (val('v-bottom') < val('v-top') + 0.1) $('v-bottom').value = val('v-top') + 0.1; cutSoon(); }
+    else if (volume.source === 'lines') { if (!$('s-fence').checked) { $('s-fence').checked = true; showFence(); cutSoon(); } else step(by); }
+  }
+});
+// A slider keeps the arrow keys only if it was reached with the keyboard.
+addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], input[type=checkbox]')) e.target.blur(); });
+
+// ---- examples -----------------------------------------------------------
+const get = async p => { const r = await fetch(`examples/${p}`); if (!r.ok) throw new Error('That example is not here'); return new File([await r.blob()], p.split('/').pop()); };
+fetch('examples/index.json').then(r => r.json()).then(({ credit, sites }) => {
+  if (credit) { $('credit').textContent = credit; $('credit').hidden = false; }
+  $('examples').append(...sites.map(x => {
+    const b = document.createElement('button'); b.textContent = x.name;
+    b.onclick = attempt(async () => {
+      b.disabled = true; say(`Opening ${x.name}`);
+      try {
+        const files = x.seabed ? [await get(x.seabed)] : []; let raw = null; if (x.lines) try { raw = await Promise.all(x.lines.map(f => get(`${x.folder}/${f}`))); } catch { raw = null; }
+        if (raw) { $('site').value = x.name; await addFiles([...files, ...raw]); }
+        else { if (files[0]) { await ask('seabed', { file: files[0] }); sea = true; } await openVolume(await get(x.volume), x.name); }
+      } finally { b.disabled = false; }
+    }); return b;
+  }));
+}).catch(() => { document.querySelector('.or').hidden = true; });

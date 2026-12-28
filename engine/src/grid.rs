@@ -1,0 +1,55 @@
+//! The `grid` command: many files at once, straight to a volume.
+use crate::find;
+use sbp_raw::{filter::Filters, raw, volume::{Builder, Spec, NO_BED}};
+use std::{fs, io::Write, sync::mpsc, thread};
+
+pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: 0.5, to: 6.0, area: [0.0; 4] };
+    let (mut flt, mut hf, mut out, mut bx, mut input) = (Filters::default(), false, String::new(), false, vec![]);
+    let mut i = a.iter();
+    while let Some(k) = i.next() {
+        let mut val = || i.next().cloned().ok_or(format!("{k} needs a value"));
+        if flt.take(k, &mut val)? { continue; }
+        match k.as_str() {
+            "--cell" => s.cell = val()?.parse()?, "--dz" => s.dz = val()?.parse()?, "--reach" => s.reach = val()?.parse()?,
+            "--from" => s.from = val()?.parse()?, "--to" => s.to = val()?.parse()?, "-o" => out = val()?, "--hf" => hf = true,
+            "--box" => { let v: Vec<f64> = val()?.split(',').map(str::parse).collect::<Result<_, _>>()?; s.area = v.try_into().map_err(|_| "--box needs four numbers")?; bx = true; }
+            k if k.starts_with('-') => return Err(format!("unknown option {k}").into()),
+            k => input.push(k.to_string()),
+        }
+    }
+    if out.is_empty() { return Err("give an output name with -o".into()); }
+    let files = crate::read_all(&find(&input)?);
+    let tracks: Vec<_> = files.iter().map(raw::track).collect();
+    if !bx {
+        s.area = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for q in tracks.iter().flatten().filter(|q| q[0].is_finite() && q[1].is_finite()) { s.area = [s.area[0].min(q[0]), s.area[1].min(q[1]), s.area[2].max(q[0]), s.area[3].max(q[1])]; }
+    }
+    let mut b = Builder::new(s)?;
+    let jobs: Vec<usize> = (0..files.len()).filter(|i| b.touches(&tracks[*i])).collect();
+    let n = thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    thread::scope(|sc| {
+        let (tx, rx) = mpsc::sync_channel(2);
+        for w in 0..n {
+            let (tx, jobs, files, flt) = (tx.clone(), &jobs, &files, &flt);
+            sc.spawn(move || for i in jobs.iter().skip(w).step_by(n) { if tx.send((*i, flt.apply(&files[*i], hf))).is_err() { break; } });
+        }
+        drop(tx);
+        for (i, e) in rx { b.add_line(&files[i], &tracks[i], &e); }
+    });
+    let v = b.finish(&format!("{} channel; filters: {}", if hf { "high" } else { "low" }, flt.describe()))?;
+    fs::write(format!("{out}.sbpv"), v.save())?;
+
+    // Points for Blender: metres from the south-west corner, with strength and depth below the bed.
+    let mut pts = vec![];
+    for (i, q) in v.vox.iter().enumerate().filter(|(_, q)| **q > 90) {
+        let (z, c) = (i % v.nz, i / v.nz);
+        if v.bed[c] == NO_BED { continue; }
+        pts.push([(c % v.nx) as f64 * v.spec.cell, (c / v.nx) as f64 * v.spec.cell, -(v.spec.from + (z as f64 + 0.5) * v.spec.dz), (*q - 1) as f64 / 254.0, (z as f64 - v.bed[c] as f64) * v.spec.dz]);
+    }
+    let mut w = std::io::BufWriter::new(fs::File::create(format!("{out}.ply"))?);
+    write!(w, "ply\nformat binary_little_endian 1.0\nelement vertex {}\nproperty float x\nproperty float y\nproperty float z\nproperty float intensity\nproperty float below_bed\nend_header\n", pts.len())?;
+    for v in pts.iter().flatten() { w.write_all(&(*v as f32).to_le_bytes())?; }
+    println!("{}", v.info);
+    Ok(())
+}

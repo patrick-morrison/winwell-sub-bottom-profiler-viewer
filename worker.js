@@ -1,0 +1,62 @@
+// Runs the Rust engine off the main thread. One request at a time, in order.
+let x, current = null;
+let sea = null; // multibeam points, [east, north, height] end to end
+const ready = WebAssembly.instantiateStreaming(fetch(`sbp.wasm${self.location.search}`)).catch(async () => WebAssembly.instantiate(await (await fetch(`sbp.wasm${self.location.search}`)).arrayBuffer())).then(m => { x = m.instance.exports; });
+const text = new TextDecoder();
+const put = b => { const p = x.alloc(b.length); new Uint8Array(x.memory.buffer, p, b.length).set(b); return p; };
+const nums = v => put(new Uint8Array(new Float64Array(v).buffer));
+const out = () => x.memory.buffer.slice(x.out_ptr(), x.out_ptr() + x.out_len());
+const go = ok => { const o = out(); if (!ok) throw new Error(text.decode(o)); return o; };
+const json = b => JSON.parse(text.decode(b));
+async function open({ id, file }) {
+  if (current === id) return;
+  current = null;
+  const b = new Uint8Array(await file.arrayBuffer());
+  const r = go(x.open(put(b), b.length));
+  current = id;
+  return r;
+}
+const does = {
+  async add(f) { current = null; return json(await open(f)); },
+  async section({ line, filters, hf, width, a = 0, b = 1 }) { await open(line); return go(x.section(nums(filters), hf, width, a, b)); },
+  async grid({ jobs, spec, filters, hf }) {
+    go(x.grid_begin(nums(spec)));
+    for (let i = 0; i < jobs.length; i++) { await open(jobs[i]); go(x.grid_add(nums(filters), hf)); postMessage({ progress: (i + 1) / jobs.length }); }
+    return json(go(x.grid_finish(nums(filters), hf)));
+  },
+  async ascii({ file }) { const b = new Uint8Array(await file.arrayBuffer()); return json(go(x.ascii(put(b), b.length))); },
+  async load({ file }) { const b = new Uint8Array(await file.arrayBuffer()); return json(go(x.load(put(b), b.length))); },
+  base: ({ level }) => go(x.base(level)),
+  bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),
+  surface({ level, top, bottom, speck }) { const o = go(x.surface(level, top, bottom, speck)), s = x.out_split(); return { pos: o.slice(0, s), idx: o.slice(s) }; },
+  bed: () => go(x.bed()), save: () => go(x.save()),
+  histogram: ({ top, bottom }) => go(x.histogram(top, bottom)),
+  plan: ({ top, bottom }) => go(x.plan(top, bottom)),
+};
+// Multibeam: X Y Z text. Heights may be given up or down; they are kept as heights, so deeper is lower.
+does.seabed = async ({ file }) => {
+  const t = await file.text(), v = [];
+  for (const l of t.split('\n')) { const p = l.trim().split(/[\s,;]+/); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, -Math.abs(c)); }
+  if (v.length < 30) throw new Error(`${file.name}: no X Y Z rows in metres`);
+  sea = new Float64Array(v); return { points: v.length / 3 };
+};
+/** Multibeam gridded over an area, with gaps of up to three cells filled. */
+does.seagrid = ({ area: a, cell = 0.2 }) => {
+  if (!sea) return null;
+  const nx = Math.ceil((a[2] - a[0]) / cell) + 1, ny = Math.ceil((a[3] - a[1]) / cell) + 1; if (nx * ny > 9e6) return does.seagrid({ area: a, cell: cell * 2 });
+  const s = new Float32Array(nx * ny), n = new Uint16Array(nx * ny); let hit = 0;
+  for (let i = 0; i < sea.length; i += 3) { const x = Math.round((sea[i] - a[0]) / cell), y = Math.round((sea[i + 1] - a[1]) / cell); if (x < 0 || y < 0 || x >= nx || y >= ny) continue; s[y * nx + x] += sea[i + 2]; n[y * nx + x]++; hit++; }
+  if (hit < 30) return null;
+  let z = new Float32Array(nx * ny); for (let i = 0; i < z.length; i++) z[i] = n[i] ? s[i] / n[i] : NaN;
+  for (let k = 0; k < 3; k++) { const q = z.slice(); for (let y = 1; y < ny - 1; y++) for (let x = 1; x < nx - 1; x++) { const o = y * nx + x; if (z[o] === z[o]) continue; let t = 0, c = 0; for (const j of [o - 1, o + 1, o - nx, o + nx, o - nx - 1, o - nx + 1, o + nx - 1, o + nx + 1]) if (z[j] === z[j]) { t += z[j]; c++; } if (c > 2) q[o] = t / c; } z = q; }
+  return { nx, ny, cell, area: a, z };
+};
+let queue = ready;
+onmessage = ({ data: { n, what, args } }) => {
+  queue = queue.then(async () => {
+    try {
+      const r = await does[what](args || {});
+      postMessage({ n, r }, r instanceof ArrayBuffer ? [r] : r?.pos instanceof ArrayBuffer ? [r.pos, r.idx] : []);
+    } catch (e) { postMessage({ n, error: e.message || String(e) }); }
+  });
+};

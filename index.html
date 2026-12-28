@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sub-bottom viewer</title>
+<meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="style.css?v=493af8bf">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=493af8bf","./site3d.js":"./site3d.js?v=493af8bf","./palettes.js":"./palettes.js?v=493af8bf"}}</script>
+<script type="module" src="app.js?v=493af8bf"></script>
+</head>
+<body data-view="start">
+<header>
+  <strong>Sub-bottom viewer</strong>
+  <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
+  <span id="status" role="status"></span>
+  <label class="button"><input id="files" type="file" multiple accept=".raw,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
+</header>
+
+<main id="start">
+  <h1>Drop in Innomar .raw or .txt files</h1>
+  <p>Raw files give you a section for every line, a map and a 3D view. ASCII exports open in 3D. Add a multibeam X Y Z file to compare. Nothing is uploaded.</p>
+  <label class="button big"><input id="files2" type="file" multiple accept=".raw,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
+  <p class="or">or open an example</p>
+  <div id="examples"></div>
+  <p id="credit" hidden></p>
+</main>
+
+<main id="lines">
+  <aside>
+    <input id="site" aria-label="Site name" value="Site name" spellcheck="false">
+    <div id="summary"></div>
+    <ul id="list"></ul>
+    <button id="saveall">Save all figures</button>
+  </aside>
+  <section id="mapwrap">
+    <div id="map"></div>
+    <div class="tools" id="maptools">
+      <button id="m-measure" aria-pressed="false">Measure</button>
+      <label id="seabox" hidden><input type="checkbox" id="m-sea" checked> Multibeam</label>
+      <label id="slicebox" hidden>Buried layer <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
+      <button id="savemap">Save map</button>
+    </div>
+  </section>
+  <section id="secwrap">
+    <div class="tools">
+      <div class="group" role="group" aria-label="Tool"><button data-tool="crop" aria-pressed="true" title="Drag a box to crop. Scroll or pinch to move around.">Crop</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label">Label</button></div>
+      <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
+      <label>Strength <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
+      <details id="filters"><summary class="button">Adjust</summary><div class="pop">
+        <label>Colours <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
+        <label>Hide weak <input id="floor" type="range" min="0" max="0.8" step="0.01" value="0.25"><output></output></label>
+        <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
+        <hr>
+        <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
+        <label><input type="checkbox" id="f-band" checked> Keep 5–15 kHz</label>
+        <label><input type="checkbox" id="f-ring"> Remove ringing</label>
+        <label><input type="checkbox" id="f-spike" checked> Remove spikes</label>
+        <label>Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="3"><output></output></label>
+        <label>Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="1"><output></output></label>
+        <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
+        <button id="f-reset">Reset</button>
+        <p>Channel and filters also apply to the 3D.</p>
+      </div></details>
+      <button id="savefig">Save figure</button>
+    </div>
+    <div id="secbox"><canvas id="sec"></canvas><div id="over"><button id="full" hidden>Full line</button><button id="clear" hidden>Clear marks</button></div><div id="box"></div><div id="tip"></div></div>
+  </section>
+</main>
+
+<main id="site3d">
+  <canvas id="gl"></canvas>
+  <div id="bar">
+    <fieldset><legend>Show</legend>
+      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label>
+    </fieldset>
+    <label class="quick">Hide weak <input id="v-level" type="range" min="0.05" max="0.98" step="0.005"></label>
+    <details id="settings"><summary class="button">Settings</summary><div class="pop">
+      <label>From <input id="v-top" type="range" min="-0.5" max="3" step="0.05" value="0.15"><output></output></label>
+      <label>To <input id="v-bottom" type="range" min="0.1" max="4" step="0.05" value="2"><output></output></label>
+      <label>Specks <input id="v-speck" type="range" min="0" max="12" step="1" value="5"><output></output></label>
+      <label>Stretch <input id="v-stretch" type="range" min="1" max="10" step="0.5" value="3"><output></output></label>
+      <label>Point size <input id="v-size" type="range" min="0.2" max="4" step="0.1" value="1"><output></output></label>
+      <label>Opacity <input id="v-opacity" type="range" min="0.05" max="1" step="0.05" value="0.4"><output></output></label>
+      <label>Colour <select id="v-colour"><option value="strength">Strength</option><option value="depth">Depth below bed</option></select></label>
+      <label>Palette <select id="v-palette"><option value="magma">Magma</option><option value="viridis">Viridis</option><option value="rainbow">Rainbow</option><option value="grey">Greyscale</option></select></label>
+      <div id="rebuild" hidden><hr>
+        <label>Area <select id="b-area"><option value="auto">Densest lines</option><option value="map">Map view</option><option value="all">All lines</option></select></label>
+        <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
+        <label>Fill gaps <select id="b-reach"><option value="0.3">30 cm</option><option value="0.6" selected>60 cm</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
+      </div><hr>
+      <div class="row"><button id="v-image">Save image</button><button id="v-save">Save volume</button></div>
+      <p id="volinfo"></p>
+    </div></details>
+  </div>
+  <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
+  <div id="legend"><b id="volname"></b><div id="key"></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
+</main>
+<div id="drop">Drop to add</div>
+</body>
+</html>

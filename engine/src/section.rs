@@ -1,0 +1,43 @@
+//! A greyscale PNG of one line: distance across, depth down, strong returns dark.
+use crate::filters;
+use sbp_raw::raw;
+use std::{fs, path::Path};
+
+pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (flt, hf) = filters(opts)?;
+    let f = raw::read(input)?;
+    let e = flt.apply(&f, hf);
+    if e.is_empty() { return Err("no pings".into()); }
+    let step = e.len().div_ceil(2000);
+    let (w, h) = (e.len().div_ceil(step), f.samples);
+    let mut img = vec![0f32; w * h];
+    for (x, c) in e.chunks(step).enumerate() { for p in c { for (y, v) in p.iter().enumerate() { img[y * w + x] += v / c.len() as f32; } } }
+    let mut s: Vec<f32> = img.clone();
+    s.sort_by(f32::total_cmp);
+    let at = |p: f64| s[((s.len() - 1) as f64 * p) as usize].max(1.0).ln();
+    let (lo, hi) = (at(0.4), at(0.995).max(at(0.4) + 0.1));
+    let px: Vec<u8> = img.iter().map(|v| 255 - ((v.max(1.0).ln() - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8).collect();
+    fs::write(out, png(w, h, &px))?;
+    println!("{}: {} pings, {:.1} m deep, filters: {}", out.display(), e.len(), h as f64 * f.dz(), flt.describe());
+    Ok(())
+}
+
+fn png(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+    let crc = |b: &[u8]| !b.iter().fold(!0u32, |mut c, v| { c ^= *v as u32; for _ in 0..8 { c = if c & 1 > 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; } c });
+    let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |k: &[u8], d: &[u8]| {
+        let b = [k, d].concat();
+        o.extend((d.len() as u32).to_be_bytes()); o.extend(&b); o.extend(crc(&b).to_be_bytes());
+    };
+    chunk(b"IHDR", &[&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[8, 0, 0, 0, 0]].concat());
+    let rows: Vec<u8> = px.chunks(w).flat_map(|r| std::iter::once(0).chain(r.iter().cloned())).collect();
+    let mut z = vec![0x78, 0x01];
+    let n = rows.chunks(65535).count();
+    for (i, c) in rows.chunks(65535).enumerate() {
+        z.push((i + 1 == n) as u8); z.extend((c.len() as u16).to_le_bytes()); z.extend((!(c.len() as u16)).to_le_bytes()); z.extend(c);
+    }
+    let (a, b) = rows.iter().fold((1u32, 0u32), |(a, b), v| { let a = (a + *v as u32) % 65521; (a, (b + a) % 65521) });
+    z.extend(((b << 16) | a).to_be_bytes());
+    chunk(b"IDAT", &z); chunk(b"IEND", &[]);
+    o
+}
