@@ -259,7 +259,7 @@ let shut = null;
 $('sec').oncontextmenu = e => {
   const p = under(e); if (!p) return; e.preventDefault(); shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
   const l = now, menu = $('menu'), text = $('m-text'), [east, north] = place(l, p.m);
-  text.value = ''; $('m-where').textContent = `${east.toFixed(1)} E, ${north.toFixed(1)} N`; menu.hidden = false;
+  text.value = ''; $('m-where').textContent = `${east.toFixed(1)} E, ${north.toFixed(1)} N, ${p.d.toFixed(2)} m deep`; menu.hidden = false;
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; text.focus();
   shut = keep => { shut = null; menu.hidden = true; if (keep && text.value.trim()) { l.labels.push({ m: p.m, d: p.d, text: text.value.trim() }); marks(); paint(); } };
   menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (k.key === 'Enter' && k.target === text) shut?.(true); };
