@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=91723de1">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=91723de1","./site3d.js":"./site3d.js?v=91723de1","./palettes.js":"./palettes.js?v=91723de1"}}</script>
-<script type="module" src="app.js?v=91723de1"></script>
+<link rel="stylesheet" href="style.css?v=8ab785e0">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=8ab785e0","./site3d.js":"./site3d.js?v=8ab785e0","./palettes.js":"./palettes.js?v=8ab785e0"}}</script>
+<script type="module" src="app.js?v=8ab785e0"></script>
 </head>
 <body data-view="start">
 <header>
@@ -115,7 +115,7 @@
 </main>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">
-  <button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copy" title="Copies east, north and depth">Copy coordinates and depth<small id="m-where"></small></button>
+  <button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copyll" title="Decimal degrees, WGS84, with depth">Copy lat, long<small id="m-ll"></small></button><button id="m-copyen" title="Metres, with depth">Copy east, north<small id="m-en"></small></button>
 </div>
 <div id="drop">Drop to add</div>
 </body>

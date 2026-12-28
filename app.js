@@ -258,8 +258,8 @@ $('sec').onclick = e => {
 let shut = null;
 $('sec').oncontextmenu = e => {
   const p = under(e); if (!p) return; e.preventDefault(); shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
-  const l = now, menu = $('menu'), text = $('m-text'), [east, north] = place(l, p.m);
-  text.value = ''; $('m-where').textContent = `${east.toFixed(1)} E, ${north.toFixed(1)} N, ${p.d.toFixed(2)} m deep`; menu.hidden = false;
+  const l = now, menu = $('menu'), text = $('m-text'), [east, north, lon, lat] = place(l, p.m), deep = `${p.d.toFixed(2)} m deep`;
+  text.value = ''; $('m-ll').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}, ${deep}`; $('m-en').textContent = `${east.toFixed(1)} E, ${north.toFixed(1)} N, ${deep}`; menu.hidden = false;
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; text.focus();
   shut = keep => { shut = null; menu.hidden = true; if (keep && text.value.trim()) { l.labels.push({ m: p.m, d: p.d, text: text.value.trim() }); marks(); paint(); } };
   menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (k.key === 'Enter' && k.target === text) shut?.(true); };
@@ -267,13 +267,13 @@ $('sec').oncontextmenu = e => {
   $('m-zoom').onclick = () => {
     shut?.(true); const r = range(), w = Math.max(0.5, (r.b - r.a) / 3), h = Math.max(0.2, (r.to - r.from) / 3), a = Math.max(0, Math.min(l.length - w, p.m - w / 2)), d = Math.max(r.from, Math.min(r.to - h, p.d - h / 2)); crop({ a, b: a + w, from: d, to: d + h });
   };
-  $('m-copy').onclick = attempt(async () => { shut?.(true); const t = `${east.toFixed(2)}, ${north.toFixed(2)}, ${p.d.toFixed(2)}`; await navigator.clipboard.writeText(t); say(`Copied ${t}`); setTimeout(() => { if ($('status').textContent === `Copied ${t}`) say(''); }, 3000); });
+  for (const [id, a, b] of [['m-copyll', lat.toFixed(7), lon.toFixed(7)], ['m-copyen', east.toFixed(2), north.toFixed(2)]]) $(id).onclick = attempt(async () => { shut?.(true); const t = `${a}, ${b}, ${p.d.toFixed(2)}`; await navigator.clipboard.writeText(t); say(`Copied ${t}`); setTimeout(() => { if ($('status').textContent === `Copied ${t}`) say(''); }, 3000); });
 };
 addEventListener('pointerdown', e => { if (shut && !$('menu').contains(e.target)) shut(true); }, true); addEventListener('resize', () => shut?.(true)); addEventListener('blur', () => shut?.(true));
-/** East and north, `m` metres along a line. */
+/** East, north, longitude and latitude, `m` metres along a line. */
 function place(l, m) {
   const p = l.path, s = m * p.at(-1)[0] / l.length; let i = 1; while (i < p.length - 1 && p[i][0] < s) i++;
-  const [a, b] = [p[i - 1], p[i]], t = b[0] > a[0] ? Math.max(0, Math.min(1, (s - a[0]) / (b[0] - a[0]))) : 0; return [a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
+  const [a, b] = [p[i - 1], p[i]], t = b[0] > a[0] ? Math.max(0, Math.min(1, (s - a[0]) / (b[0] - a[0]))) : 0; const mix = (u, v) => u + t * (v - u), f = l.fixes[i - 1], g = l.fixes[i]; return [mix(a[1], b[1]), mix(a[2], b[2]), mix(f[1], g[1]), mix(f[2], g[2])];
 }
 function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${l.run}.png`); done(); }); }); }
 $('savefig').onclick = () => { if (now?.image) saveFigure(now); };
