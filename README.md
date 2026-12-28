@@ -1,8 +1,8 @@
-# Sub-bottom viewer
+# Winwell sub-bottom profiler viewer
 
 Opens Innomar `.raw` sub-bottom profiler files in the browser.
 
-**[Open the viewer](https://patrick-morrison.github.io/sub-bottom-viewer/)**
+**[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)**
 
 Drop in a folder of files. They are read on your computer and nothing is uploaded.
 
