@@ -1,76 +1,35 @@
 # Winwell sub-bottom profiling viewer
 
-Opens Innomar `.raw` sub-bottom profiler files in the browser.
+View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 3D.
 
-**[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)**
+**[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)** and drop in your files, or try the Applecross barge example. Your files stay on your computer.
 
-Drop in a folder of files. They are read on your computer and nothing is uploaded.
+![A buried barge in 3D, with one survey line and the multibeam riverbed](docs/3d.jpg)
 
-| File | What you get |
-| --- | --- |
-| Innomar SES `.raw`, or packed `.sbpk` | A section for every line, a map and a 3D view |
-| ASCII export, `X Y Z strength` (`.txt`) | A 3D view |
-| Multibeam, `X Y Z` (`.txt`, `.xyz`, `.pts`) | The riverbed or seabed, laid over the map, sections and 3D |
-| `.sbpv` | A 3D volume saved from this viewer |
-| Workspace `.json` | Your labels, measurements, zooms and settings, put back on the same lines |
+![The survey lines on a map, with one line as a section](docs/lines.jpg)
 
-## Using it
+## Files it opens
 
-**Lines**
-- ↑ ↓ steps through the lines. You can also click one on the map.
-- Zoom: press Zoom, then drag a box on a section. Scroll or pinch to move around. Double-click for the full line.
-- Measure: drag on a section for distance and depth, or on the map for distance and bearing.
-- Adjust: filters, colours and channel.
-- Add multibeam: a text file with east, north and height in metres on each row, on the same grid as the lines.
-- Save figure and Save map export PNGs. Save workspace keeps your labels, measurements and settings. Drop it back in later.
+- **Innomar `.raw`**: sections, map and 3D.
+- **Innomar ASCII** (`X Y Z strength`): 3D only.
+- **Multibeam** (`X Y Z` text, on the same grid as your lines): shown on the map, sections and 3D.
+- **Workspace `.json`**: labels, measurements and settings you saved earlier. Add it with the same survey files.
 
-**3D**
-- ↑ ↓ peels down through the site. ← → steps the current line through it.
-- Show the volume, surfaces, bed, current line and multibeam in any mix.
-- Multibeam can be a surface or soft points, in its own colours.
-- In a VR or AR headset, pinch with one hand to move it and two hands to turn and scale.
+## Before you rely on it
 
-## Good to know
+- The `.raw` reader was worked out from one survey with one system. Check your results against Innomar's ISE software.
+- Coordinates need to be in metres, in UTM or MGA.
+- Depths are below the transducer, with no tide correction.
+- Multibeam is shifted up or down to match the profiler's bed. The 3D settings show by how much.
 
-- The `.raw` format was worked out from survey files, checked against ASCII exports from Innomar's ISE software. It has been tested on one survey with one system, so check your own results against ISE.
-- Coordinates are taken as metres, in UTM or MGA. East longitude is assumed.
-- Depths are below the transducer. They are not corrected for tide. Any heave correction applied before recording is left as it is.
-- Multibeam is moved up or down as a whole to sit on the profiler's own bed. The 3D settings show by how much.
-- Reflectors can be echoes. Check anything important in the sections before you interpret the 3D.
+## Credits
 
-## Data and credits
+The example is from the [Winwell Foundation](https://winwellfoundation.org/)'s [Four Barges Project](https://patrick-morrison.github.io/winwell-opendata/), led by Dr Trevor Winton and funded by the Heritage Council of Western Australia (grant 40CHG2025). Multibeam by Justin Anning. Read the [project report](https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf).
 
-The example is the Applecross barge from the **[Winwell Foundation](https://winwellfoundation.org/) [Four Barges Project](https://patrick-morrison.github.io/winwell-opendata/)**, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia (Heritage Grant Agreement 40CHG2025). Read the [project report](https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf).
+Viewer by Patrick Morrison. Not connected with Innomar.
 
-It has all 42 survey lines as recorded, low-frequency channel only. They are packed without loss from 359 MB to 72 MB. `sbp-raw unpack` turns them back into `.raw` files, with the high-frequency channel blank. The multibeam is from Justin Anning.
+## Development
 
-Viewer by Patrick Morrison. Uses [three.js](https://threejs.org) and [MapLibre GL JS](https://maplibre.org). Satellite imagery by Esri, Maxar and Earthstar Geographics.
+Run `python3 -m http.server` in this folder. The engine is Rust, in `engine/`. After any change, run `sh engine/build.sh`.
 
-This is an independent project with no connection to Innomar.
-
-## Building
-
-The page is static, so any web server will do:
-
-```bash
-python3 -m http.server
-```
-
-The reader, filters and gridding are in Rust, in `engine/`. To rebuild after changing any file:
-
-```bash
-rustup target add wasm32-unknown-unknown
-sh engine/build.sh
-```
-
-It also works from the command line:
-
-```bash
-cd engine
-cargo run --release -- info path/to/files
-cargo run --release -- pack path/to/files -o packed
-```
-
-## Licence
-
-The code is under the [MIT licence](LICENSE). The example data in `examples/` are not covered by it and stay with their owners. The libraries in `vendor/` keep their own licences.
+The code is [MIT licensed](LICENSE). The example data is not covered by that licence, and the libraries in `vendor/` keep their own.
