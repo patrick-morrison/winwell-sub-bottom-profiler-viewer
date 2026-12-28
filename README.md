@@ -15,6 +15,10 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 - **Multibeam** (`X Y Z` text, on the same grid as your lines): shown on the map, sections and 3D.
 - **Workspace `.json`**: labels, measurements and settings you saved earlier. Add it with the same survey files.
 
+## In a headset
+
+Open the viewer in the headset's browser, go to 3D and press **View in AR**. Pinch, or hold a trigger, with one hand to move the site. Use both hands to turn and resize it. The controls are from [BelowJS](https://github.com/patrick-morrison/belowjs).
+
 ## Before you rely on it
 
 - The `.raw` reader was worked out from one survey with one system. Check your results against Innomar's ISE software.

@@ -1,0 +1,4 @@
+- `three`: three.js 0.188.0, with the hand model and glTF loader files in `jsm` from 0.187.0. MIT.
+- `below`: the AR code from BelowJS 2.1, commit 306e087, unchanged. MIT.
+- `hands`: the generic hand models from webxr-input-profiles. MIT.
+- `maplibre`: MapLibre GL JS 6.23.1. BSD-3-Clause.
