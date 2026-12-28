@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=366804fb">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=366804fb","./site3d.js":"./site3d.js?v=366804fb","./palettes.js":"./palettes.js?v=366804fb"}}</script>
-<script type="module" src="app.js?v=366804fb"></script>
+<link rel="stylesheet" href="style.css?v=f70105f3">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=f70105f3","./site3d.js":"./site3d.js?v=f70105f3","./palettes.js":"./palettes.js?v=f70105f3"}}</script>
+<script type="module" src="app.js?v=f70105f3"></script>
 </head>
 <body data-view="start">
 <header>
@@ -109,6 +109,7 @@
       <p id="volinfo"></p>
     </div></details>
   </div>
+  <div id="scale" title="True at the middle of the view" hidden><span></span><i></i></div>
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
   <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
 </main>

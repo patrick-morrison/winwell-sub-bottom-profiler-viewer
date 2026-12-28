@@ -105,9 +105,9 @@ async function addRaw(raw) {
   openLines(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
   await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
 }
-function openLines() {
+function openLines(start) {
   lines.sort((a, b) => a.name.localeCompare(b.name)); all('nav button').forEach(b => { b.disabled = false; });
-  crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
+  crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
 for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 let drags = 0;
@@ -263,6 +263,7 @@ $('savework').onclick = () => {
   download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Drop it back in to pick up where you left off.');
 };
 function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
+function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite), point = p => p && ok(p.m, p.d); saved = null; let hit = 0;
   for (const l of lines) {
@@ -272,7 +273,7 @@ async function applyWorkspace() {
   }
   if (!hit) throw new Error('That workspace belongs to other lines');
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
-  for (const k of KEPT) if (w.settings && k in w.settings) { const e = $(k); if (e.type === 'checkbox') e.checked = !!w.settings[k]; else e.value = w.settings[k]; e.dispatchEvent(new Event('input', { bubbles: true })); }
+  setAll(w.settings || {});
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null;
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
@@ -442,7 +443,7 @@ for (const id of ['b-area', 'b-cell', 'b-reach']) $(id).onchange = ensureVolume;
 const openVolume = attempt(async (file, name) => { document.querySelector('[data-go=site]').disabled = false; show('site'); busy('Opening'); try { const info = await ask(/\.sbpv$/i.test(file.name) ? 'load' : 'ascii', { file }); await setVolume(info, name, 'file'); say(''); } finally { busy(); } });
 async function setVolume(info, name, source, key) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key }; const own = source === 'lines';
-  volume.bed = new Float32Array(await ask('bed')); site.setVolume(info, volume.bed);
+  volume.bed = new Float32Array(await ask('bed')); site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('rebuild').hidden = $('s-fencebox').hidden = $('linekeys').hidden = !own; if (!own) $('s-fence').checked = false;
   // Send the graphics card about a million of the strongest points; it does the cutting from there.
   const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
@@ -517,7 +518,8 @@ const openExample = attempt(async x => {
   say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url); if (!r.ok) throw new Error('Could not download the example');
   const list = await r.json(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
-  openLines(); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area };
+  openLines(x.start); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area, view: x.view };
+  if (!saved) { setAll(x.settings); keepLevel = x.settings['v-level']; }
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
 });

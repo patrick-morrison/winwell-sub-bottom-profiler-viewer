@@ -36,7 +36,7 @@ export function makeSite(canvas, host) {
       }` });
   const surfMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, side: THREE.DoubleSide });
   const bedMat = new THREE.MeshStandardMaterial({ color: 0x8d99a3, roughness: 1, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false });
-  const points = new THREE.Points(new THREE.BufferGeometry(), pointMat), surface = new THREE.Mesh(new THREE.BufferGeometry(), surfMat), bed = new THREE.Mesh(new THREE.BufferGeometry(), bedMat), marks = new THREE.Group();
+  const points = new THREE.Points(new THREE.BufferGeometry(), pointMat), surface = new THREE.Mesh(new THREE.BufferGeometry(), surfMat), bed = new THREE.Mesh(new THREE.BufferGeometry(), bedMat);
   const sea = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }));
   // The same multibeam as soft points, coloured by height.
   const seaRamp = new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1); seaRamp.colorSpace = THREE.SRGBColorSpace; seaRamp.magFilter = THREE.LinearFilter;
@@ -51,13 +51,9 @@ export function makeSite(canvas, host) {
   const fence = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, alphaTest: 0.02 }));
   sea.visible = fence.visible = false; sea.frustumCulled = fence.frustumCulled = false; sea.renderOrder = 3;
   points.frustumCulled = surface.frustumCulled = bed.frustumCulled = false; surface.visible = bed.visible = false; points.renderOrder = 2; bed.renderOrder = 1;
-  seabed.add(sea, cloud); shift.add(points, surface, bed, seabed, fence); world.add(marks);
+  seabed.add(sea, cloud); shift.add(points, surface, bed, seabed, fence);
   let painted = '', info = null, bedMid = 0, depths = null, look = { palette: 'magma', by: 'strength' };
 
-  function label(t) {
-    const c = document.createElement('canvas'); c.width = 256; c.height = 64; const g = c.getContext('2d'); g.font = '40px system-ui'; g.fillStyle = '#dfe5ea'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(t, 128, 34);
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false })); s.userData.w = 1; return s;
-  }
   function paint() {
     const p = palettes[look.palette === 'grey' ? 'greyOnBlack' : look.palette];
     draw(); for (let i = 0; i < 256; i++) ramp.image.data.set([...colour(p, onBlack(i / 255)), 255], i * 4);
@@ -69,10 +65,14 @@ export function makeSite(canvas, host) {
     }
   }
   const span = () => Math.max(info.nx, info.ny) * info.cell;
+  /** A chosen opening view, { from, at, aspect }, used in place of the usual one. */
+  let own = null; const setHome = v => { own = v; };
   function view(where = 'home', smooth = false) {
     size(); const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) { needView = true; return; }
-    needView = false; const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d] }[where]);
-    if (smooth) move = { t: performance.now(), a: camera.position.clone(), b: to, c: orbit.target.clone() }; else { move = null; orbit.target.set(0, 0, 0); camera.position.copy(to); orbit.update(); } draw();
+    needView = false; const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d] }[where]), at = new THREE.Vector3();
+    // Step back on a narrower window so the same width still fits.
+    if (where === 'home' && own) { at.set(...own.at); to.set(...own.from).sub(at).multiplyScalar(Math.max(1, own.aspect / (w / h))).add(at); }
+    if (smooth) move = { t: performance.now(), a: camera.position.clone(), b: to, c: orbit.target.clone(), d: at }; else { move = null; orbit.target.copy(at); camera.position.copy(to); orbit.update(); } draw();
   }
   function setVolume(i, bedDepth) {
     const same = info && info.area.join() === i.area.join(); info = i; uniforms.cell.value = i.cell;
@@ -83,12 +83,6 @@ export function makeSite(canvas, host) {
       if (x && y && [q, q - 1, q - nx, q - nx - 1].every(k => Number.isFinite(bedDepth[k]))) idx.push(q, q - nx, q - 1, q - 1, q - nx, q - nx - 1);
     }
     bed.geometry.dispose(); bed.geometry = new THREE.BufferGeometry(); bed.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3)); bed.geometry.setIndex(idx); bed.geometry.computeVertexNormals();
-    marks.clear();
-    const w = nx * cell / 2, h = ny * cell / 2, bar = span() > 60 ? 20 : span() > 25 ? 5 : 2, mat = new THREE.LineBasicMaterial({ color: 0x7d8993 });
-    const line = p => marks.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(p.map(q => new THREE.Vector3(q[0], 0, q[1]))), mat)), z = h + 0.05 * span();
-    line([[-w, z], [-w + bar, z]]); line([[-w, z - 0.15], [-w, z + 0.15]]); line([[-w + bar, z - 0.15], [-w + bar, z + 0.15]]);
-    const n = 0.05 * span(); const e = -w - n; line([[e, z], [e, z - 2 * n]]); line([[e - n * 0.4, z - 1.4 * n], [e, z - 2 * n], [e + n * 0.4, z - 1.4 * n]]);
-    for (const [t, x, y] of [[`${bar} m`, -w + bar / 2, z + n * 0.7], ['N', e, z - 2.6 * n]]) { const s = label(t); s.position.set(x, 0, y); s.scale.set(span() * 0.09, span() * 0.0225, 1); s.userData.k = [span() * 0.09, span() * 0.0225]; marks.add(s); }
     if (!same) { world.position.set(0, 0, 0); world.rotation.set(0, 0, 0); world.scale.setScalar(1); view(); } draw();
   }
   function setPoints(buf) {
@@ -169,18 +163,29 @@ export function makeSite(canvas, host) {
   }
   headset();
 
+  // A plain scale bar, true on the riverbed at the middle of the view.
+  const rule = host.querySelector('#scale'); let ruleNow = null;
+  function scaleBar() {
+    const away = camera.position.distanceTo(orbit.target), down = (camera.position.y - orbit.target.y) / away, bed = (camera.position.y - 0.5 * stretch.scale.y) / down;
+    const m = 2 * (down > 0.2 && bed > away * 0.5 && bed < away * 2 ? bed : away) * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight, most = 130 * m, p = 10 ** Math.floor(Math.log10(most)), n = [5, 2, 1].find(k => k * p <= most) * p;
+    ruleNow = { width: n / m, text: n < 1 ? `${Math.round(n * 100)} cm` : `${n} m` };
+    rule.hidden = false; rule.firstChild.textContent = ruleNow.text; rule.lastChild.style.width = `${ruleNow.width}px`;
+  }
+
   function size() { const w = canvas.clientWidth, h = canvas.clientHeight, k = renderer.getPixelRatio(); if (!w || !h || renderer.xr.isPresenting) return; if (canvas.width !== Math.floor(w * k) || canvas.height !== Math.floor(h * k)) renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); draw(); uniforms.px.value = h * renderer.getPixelRatio(); }
   new ResizeObserver(() => { size(); if (needView && info) view(); }).observe(canvas);
   renderer.setAnimationLoop(() => {
     if (!info || !canvas.clientWidth) return;
     if (renderer.xr.isPresenting) { uniforms.px.value = renderer.xr.getCamera().cameras[0]?.viewport.w || 1800; handsMove(); renderer.render(scene, camera); return; }
-    if (move) { const t = Math.min(1, (performance.now() - move.t) / 350), e = 1 - (1 - t) ** 3; camera.position.lerpVectors(move.a, move.b, e); orbit.target.lerpVectors(move.c, new THREE.Vector3(), e); if (t === 1) move = null; draw(); }
-    orbit.update(); if (dirty) { dirty = false; renderer.render(scene, camera); }
+    if (move) { const t = Math.min(1, (performance.now() - move.t) / 350), e = 1 - (1 - t) ** 3; camera.position.lerpVectors(move.a, move.b, e); orbit.target.lerpVectors(move.c, move.d, e); if (t === 1) move = null; draw(); }
+    orbit.update(); if (dirty) { dirty = false; renderer.render(scene, camera); scaleBar(); }
   });
   return {
-    setVolume, setPoints, setBodies, setSurface, setSea, seaPaint, seaStyle, setFence, view,
+    setVolume, setPoints, setBodies, setSurface, setSea, seaPaint, seaStyle, setFence, setHome, view,
     show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.top} ${o.bottom}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); },
-    image() { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); renderer.render(scene, camera); const u = canvas.toDataURL('image/png'); scene.background = bg; draw(); return u; },
+    image() { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); renderer.render(scene, camera); 
+      const c = document.createElement('canvas'), g = c.getContext('2d'), k = renderer.getPixelRatio(); c.width = canvas.width; c.height = canvas.height; g.drawImage(canvas, 0, 0); scene.background = bg; draw();
+      scaleBar(); const x = c.width - 16 * k, y = c.height - 18 * k, w = ruleNow.width * k; g.fillStyle = '#fff'; g.fillRect(x - w, y, w, 2 * k); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.fillText(ruleNow.text, x - w / 2, y - 6 * k); return c.toDataURL('image/png'); },
   };
 }
