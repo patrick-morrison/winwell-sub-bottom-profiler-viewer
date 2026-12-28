@@ -33,7 +33,7 @@ const lines = [];
 let now = null, frame = null, home = null, tool = '', draft = null;
 let map = null, fit = null, crossMap = null, spans = [];
 let sea = false, seaMap = null, lift = 0;
-let volume = null, site = null, wantBuild = false, stock = null, everything = false, example = '', saved = null, sites = [];
+let volume = null, site = null, wantBuild = false, stock = null, everything = false, example = '', saved = null, listed = null;
 const siteName = () => $('site').value.trim() || 'Site';
 const filters = () => [$('f-band').checked ? 5 : 0, $('f-band').checked ? 15 : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
 const filterKey = () => JSON.stringify([filters(), val('hf')]);
@@ -62,7 +62,7 @@ const addFiles = attempt(async list => {
   list = [...list]; const json = list.find(f => /\.json$/i.test(f.name));
   if (json) {
     readWorkspace(await json.text()); list = list.filter(f => f !== json);
-    if (!list.length) { const x = !lines.length && sites.find(q => q.name === saved.example); if (x) await openExample(x); else if (lines.length) await applyWorkspace(); else say('Workspace ready. Now add the raw files it goes with.'); return; }
+    if (!list.length) { const x = !lines.length && saved.example && (await listed).find(q => q.name === saved.example); if (x) await openExample(x); else if (lines.length) await applyWorkspace(); else say('Workspace ready. Now add the raw files it goes with.'); return; }
   }
   const raw = list.filter(f => /\.(raw|sbpk)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
   let other = list.find(f => /\.sbpv$/i.test(f.name)), seaFile = null;
@@ -555,8 +555,9 @@ const openExample = attempt(async x => {
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
 });
-fetch(`examples/index.json${stamp}`).then(r => r.json()).then(list => {
-  sites = list;
-  $('credit').hidden = false;
-  $('examples').append(...sites.map(x => { const b = document.createElement('button'); b.textContent = x.name; b.onclick = async () => { b.disabled = true; await openExample(x); b.disabled = false; }; return b; }));
-}).catch(() => { document.querySelector('.or').hidden = true; });
+// The buttons are part of the page, so it appears all at once. One pressed before this code arrived is disabled, and opens now.
+listed = fetch(`examples/index.json${stamp}`).then(r => { if (!r.ok) throw new Error('Could not download the example'); return r.json(); }); listed.catch(() => {});
+for (const b of $('examples').children) {
+  b.onclick = attempt(async () => { b.disabled = true; try { await openExample((await listed).find(x => x.name === b.textContent)); } finally { b.disabled = false; } });
+  if (b.disabled) b.onclick();
+}

@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=dcbf8658">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=dcbf8658","./figure.js":"./figure.js?v=dcbf8658","./site3d.js":"./site3d.js?v=dcbf8658","./palettes.js":"./palettes.js?v=dcbf8658"}}</script>
-<script type="module" src="app.js?v=dcbf8658"></script>
+<link rel="stylesheet" href="style.css?v=fd1b9393">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fd1b9393","./figure.js":"./figure.js?v=fd1b9393","./site3d.js":"./site3d.js?v=fd1b9393","./palettes.js":"./palettes.js?v=fd1b9393"}}</script>
+<script type="module" src="app.js?v=fd1b9393"></script>
 </head>
 <body data-view="start">
 <header>
@@ -27,8 +27,8 @@
   <p>Files stay on your computer.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
   <p class="or">or see an example</p>
-  <div id="examples"></div>
-  <p id="credit" hidden>A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
+  <div id="examples"><button autocomplete="off" onclick="this.disabled=true">Applecross barge</button></div>
+  <p id="credit">A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
 </main>
 
 <main id="lines">
