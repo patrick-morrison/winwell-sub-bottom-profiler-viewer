@@ -10,14 +10,14 @@ export const strength = Float32Array.from({ length: 256 }, (_, i) => Math.expm1(
 
 /** Strength that counts as strong: the 97th percentile of a depth range. */
 export function reference(s, from, to) {
-  const n = new Uint32Array(256), a = Math.max(0, Math.floor(from / s.dz) + 4) * s.cols, b = Math.min(s.rows, Math.ceil(to / s.dz) + 4) * s.cols;
+  const n = new Uint32Array(256), a = Math.max(0, Math.floor(from / s.dz + s.skip)) * s.cols, b = Math.min(s.rows, Math.ceil(to / s.dz + s.skip)) * s.cols;
   for (let i = a; i < b; i += 3) n[s.img[i]]++;
-  let all = 0, k = 255; for (const v of n) all += v;
+  let all = 0, k = 255; if (s.gaps) n[0] = 0; for (const v of n) all += v;
   for (let t = 0; k > 1 && (t += n[k]) < all * 0.03;) k--;
   return Math.max(1, strength[k]);
 }
 
-/** s: image {img, cols, rows, dz, a, b} covering a to b metres. o: what to show, o.a to o.b metres and o.from to o.to deep. */
+/** s: image {img, cols, rows, dz, skip, gaps, a, b} covering a to b metres, with zero depth `skip` rows down. With `gaps`, 0 means no data. o: what to show, o.a to o.b metres and o.from to o.to deep. */
 export function drawSection(cv, s, o) {
   const g = cv.getContext('2d', { willReadFrequently: true }), W = cv.width, H = cv.height, k = o.scale;
   const pad = o.bare ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58 * k, r: 14 * k, t: 36 * k, b: 14 * k }, w = W - pad.l - pad.r, h = H - pad.t - pad.b, long = o.b - o.a;
@@ -26,7 +26,7 @@ export function drawSection(cv, s, o) {
   const pw = Math.max(1, Math.round(w)), ph = Math.max(1, Math.round(h)), im = g.createImageData(pw, ph), px = new Uint32Array(im.data.buffer);
   const p = palettes[o.palette], ref = o.ref * 10 ** -o.gain, lut = new Uint32Array(256), blank = o.bare ? 0 : 0xffffffff;
   for (let i = 0; i < 256; i++) { const t = strength[i] / ref; if (t < o.floor || !i) { lut[i] = blank; continue; } const [r, q, b] = colour(p, Math.min(1, (t - o.floor) / (1 - o.floor))).map(Math.round); lut[i] = (255 << 24 | b << 16 | q << 8 | r) >>> 0; }
-  const col = Int32Array.from({ length: pw }, (_, x) => { const c = Math.floor((o.a + (x + 0.5) / pw * long - s.a) / (s.b - s.a) * s.cols); return c < 0 || c >= s.cols ? -1 : c; }), top = o.from / s.dz + 4, perY = (o.to - o.from) / ph / s.dz;
+  const col = Int32Array.from({ length: pw }, (_, x) => { const c = Math.floor((o.a + (x + 0.5) / pw * long - s.a) / (s.b - s.a) * s.cols); return c < 0 || c >= s.cols ? -1 : c; }), top = o.from / s.dz + s.skip, perY = (o.to - o.from) / ph / s.dz;
   for (let y = 0; y < ph; y++) {
     const a = Math.floor(top + y * perY), b = Math.max(a + 1, Math.floor(top + (y + 1) * perY)), row = y * pw;
     if (a < 0 || b > s.rows) { px.fill(blank, row, row + pw); continue; }
@@ -44,7 +44,7 @@ export function drawSection(cv, s, o) {
   for (let d = Math.ceil(o.from / step) * step; d <= o.to + 1e-6; d += step) {
     const y = frame.y(d);
     g.strokeStyle = '#17202a55'; g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + w, y); g.stroke();
-    g.fillStyle = '#17202a'; g.textAlign = 'right'; g.fillText(`−${+d.toFixed(2)} m`, pad.l - 7 * k, y);
+    g.fillStyle = '#17202a'; g.textAlign = 'right'; g.fillText(`${d > 0.004 ? '−' : ''}${Math.abs(+d.toFixed(2))} m`, pad.l - 7 * k, y);
   }
   g.strokeStyle = '#17202a'; g.strokeRect(pad.l, pad.t, w, h);
   g.textAlign = 'left'; g.fillText(`← ${compass(o.bearing + 180)}`, pad.l, 18 * k);

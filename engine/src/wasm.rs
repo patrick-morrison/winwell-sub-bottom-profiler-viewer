@@ -5,7 +5,9 @@ use crate::{filter::Filters, raw, volume::*};
 use std::cell::RefCell;
 
 #[derive(Default)]
-struct State { file: Option<raw::RawFile>, build: Option<Builder>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize }
+struct State { file: Option<raw::RawFile>, build: Option<Builder>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
+    // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
+    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize }
 thread_local!(static S: RefCell<State> = RefCell::default());
 
 fn run(f: impl FnOnce(&mut State) -> Result<Vec<u8>, String>) -> u32 {
@@ -111,23 +113,44 @@ fn filters(v: &[f64]) -> Filters {
         Ok(j)
     })
 }
-/// An ASCII export straight to a volume, using voxels that suit its own spacing.
-#[no_mangle] pub unsafe extern "C" fn ascii(p: *mut u8, n: usize) -> u32 {
+/// Reads one ASCII export. `first` starts afresh; more files can then be added to it.
+#[no_mangle] pub unsafe extern "C" fn ascii_add(p: *mut u8, n: usize, first: u32) -> u32 {
     let b = take(p, n);
     run(|s| {
-        s.vol = None; s.at.clear();
-        let (pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
+        if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.tenths = false; s.files = 0; }
+        let (mut pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
         drop(b);
+        for q in &mut pts { q[2] *= k; }
+        s.tracks.extend(tracks(&pts).into_iter().map(|t| (s.files, t)));
+        s.tenths |= k == 0.1; s.files += 1;
+        if s.pts.is_empty() { s.pts = pts; } else { s.pts.extend(pts); }
+        Ok(vec![])
+    })
+}
+/// The files read so far as one volume, using voxels that suit their own spacing.
+#[no_mangle] pub extern "C" fn ascii_finish() -> u32 {
+    run(|s| {
+        let pts = std::mem::take(&mut s.pts);
+        if pts.is_empty() { return Err("no X Y Z strength rows found".into()); }
         let r = |q: usize| pts.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p[q]), m.1.max(p[q])));
-        let step = |q: usize, lo: f64| { let mut v: Vec<i64> = pts.iter().map(|p| (p[q].abs() * 100.0).round() as i64).collect(); v.sort_unstable(); v.dedup();
-            let mut d: Vec<i64> = v.windows(2).map(|w| w[1] - w[0]).collect(); d.sort_unstable(); (d.get(d.len() / 2).copied().unwrap_or(10) as f64 / 100.0).max(lo) };
+        let step = |q: usize, unit: f64| { let mut v: Vec<i64> = pts.iter().map(|p| (p[q].abs() * unit).round() as i64).collect(); v.sort_unstable(); v.dedup();
+            let mut d: Vec<i64> = v.windows(2).map(|w| w[1] - w[0]).collect(); d.sort_unstable(); d.get(d.len() / 2).copied().unwrap_or(0) as f64 / unit };
         let (x, y, z) = (r(0), r(1), r(2));
-        let (near, far) = (z.0.abs().min(z.1.abs()) * k, z.0.abs().max(z.1.abs()) * k);
-        let cell = step(0, 0.05).max(step(1, 0.05)).max(0.1);
-        let dz = (step(2, 0.01) * k).max(0.02);
-        let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near, to: far + dz, area: [x.0, y.0, x.1, y.1] })?;
-        b.add_points(&pts, k);
-        let v = b.finish(if k == 0.1 { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
+        let (near, far) = (z.0.abs().min(z.1.abs()), z.0.abs().max(z.1.abs()));
+        let dz = step(2, 1000.0).max(0.02);
+        let mut cell = step(0, 100.0).max(step(1, 100.0)).max(0.1);
+        // Coarser where a wide area would otherwise need too much memory.
+        while ((x.1 - x.0) / cell + 2.0) * ((y.1 - y.0) / cell + 2.0) * ((far - near) / dz + 2.0) > 60e6 { cell *= 1.5; }
+        // Depths are written to the centimetre, so centre each one in its voxel or some rows come out empty.
+        let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near - dz / 2.0, to: far + dz / 2.0, area: [x.0, y.0, x.1, y.1] })?;
+        b.add_points(&pts, 1.0);
+        drop(pts);
+        let mut v = b.finish(if s.tenths { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
+        if !s.tracks.is_empty() {
+            let t: Vec<String> = s.tracks.iter().map(|(f, t)| format!("{{\"file\":{f},\"path\":[{}]}}", t.iter().map(|q| format!("[{:.2},{:.2}]", q[0], q[1])).collect::<Vec<_>>().join(","))).collect();
+            v.info.pop();
+            v.info += &format!(",\"tracks\":[{}]}}", t.join(","));
+        }
         let j = v.info.clone().into_bytes();
         s.vol = Some(v);
         Ok(j)
@@ -158,6 +181,11 @@ fn filters(v: &[f64]) -> Filters {
 #[no_mangle] pub extern "C" fn bed() -> u32 {
     run(|s| { let v = s.vol.as_ref().ok_or("no volume yet")?;
         Ok(v.bed.iter().flat_map(|b| (if *b == NO_BED { f32::NAN } else { (v.spec.from + (*b as f64 + 0.5) * v.spec.dz) as f32 }).to_le_bytes()).collect()) })
+}
+/// An upright section through the volume along `n` points, `width` columns by one row per voxel of depth.
+#[no_mangle] pub unsafe extern "C" fn slab(p: *mut u8, n: usize, width: usize) -> u32 {
+    let v = nums(p, n * 2);
+    run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.slab(&v.chunks_exact(2).map(|q| [q[0], q[1]]).collect::<Vec<_>>(), width.clamp(1, 4000))))
 }
 #[no_mangle] pub extern "C" fn plan(top: f64, bottom: f64) -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.plan(top, bottom))) }
 /// How many voxels in a depth range below the bed have each strength, 0 to 255, as u32.

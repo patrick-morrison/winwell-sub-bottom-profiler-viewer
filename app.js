@@ -2,6 +2,7 @@ import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
 import { drawSection, reference, relief, heights, ruler, strength, nice, metres } from './figure.js';
 import { makeSite, onBlack } from './site3d.js';
 import { palettes, colour } from './palettes.js';
+import { sections, trim, utm } from './cuts.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
 
@@ -62,19 +63,20 @@ const addFiles = attempt(async list => {
   list = [...list]; const json = list.find(f => /\.json$/i.test(f.name));
   if (json) {
     readWorkspace(await json.text()); list = list.filter(f => f !== json);
-    if (!list.length) { const x = !lines.length && saved.example && (await listed).find(q => q.name === saved.example); if (x) await openExample(x); else if (lines.length) await applyWorkspace(); else say('Workspace ready. Now add the raw files it goes with.'); return; }
+    if (!list.length) { const x = !lines.length && saved.example && (await listed).find(q => q.name === saved.example); if (x) await openExample(x); else if (lines.length) await applyWorkspace(); else say('Workspace ready. Now add the survey files it goes with.'); return; }
   }
   const raw = list.filter(f => /\.(raw|sbpk)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
-  let other = list.find(f => /\.sbpv$/i.test(f.name)), seaFile = null;
+  const other = list.filter(f => /\.sbpv$/i.test(f.name)).slice(0, 1), ascii = []; let seaFile = null;
   // Four numbers a row is a sub-bottom export; three is multibeam.
   for (const f of text) {
     const rows = (await f.slice(0, 4000).text()).split('\n').slice(0, -1).map(l => l.trim().split(/[\s,;]+/)).filter(p => p.length > 2 && p.every(q => q !== '' && Number.isFinite(+q)));
-    if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) other ||= f; else seaFile ||= f; }
+    if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) ascii.push(f); else seaFile ||= f; }
   }
-  if (!raw.length && !other && !seaFile) throw new Error('No .raw or X Y Z text files there');
+  if (!other.length) other.push(...ascii);
+  if (!raw.length && !other.length && !seaFile) throw new Error('No .raw or X Y Z text files there');
   if (raw.length) await addRaw(raw);
   if (seaFile) await addSea(seaFile);
-  if (other) await openVolume(other, other.name.replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
+  if (other.length) await openVolume(other, (other.length > 1 ? other[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '') : other[0].name).replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
 });
 async function addSea(file) {
   say('Reading the multibeam'); await ask('seabed', { file }); sea = true;
@@ -90,6 +92,7 @@ function makeLine(id, name, file, m) {
   return { id, file, name, run: m.time.replaceAll(':', '') || name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
 }
 async function addRaw(raw) {
+  if (isCut()) { lines.length = 0; now = home = null; document.body.classList.remove('cuts'); }
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
   await Promise.all(pool.map(async w => {
     while (next < todo.length) {
@@ -106,7 +109,7 @@ async function addRaw(raw) {
   await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
 }
 function openLines(start) {
-  lines.sort((a, b) => a.name.localeCompare(b.name)); all('nav button').forEach(b => { b.disabled = false; });
+  if (!isCut()) lines.sort((a, b) => a.name.localeCompare(b.name)); all('nav button').forEach(b => { b.disabled = false; });
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
 for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
@@ -123,18 +126,64 @@ addEventListener('drop', async e => {
 
 function listLines() {
   $('list').replaceChildren(...lines.map(l => {
+    if (l.cut) return cutRow(l);
     const li = document.createElement('li'), c = document.createElement('input'), b = document.createElement('button'), s = document.createElement('span');
     c.type = 'checkbox'; c.checked = l.on; c.title = 'Use in 3D'; c.setAttribute('aria-label', `Use ${l.run} in 3D`); c.onchange = () => { l.on = c.checked; crossMap = null; li.classList.toggle('off', !l.on); paintTracks(); total(); };
     b.textContent = l.run; s.textContent = `${Math.round(l.length)} m`; b.append(s); b.onclick = () => pick(l); li.classList.toggle('off', !l.on); li.append(c, b); l.row = li; return li;
   })); total();
 }
-function total() { const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
+function total() { if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
 function pick(l) {
   if (now) now.row?.setAttribute('aria-current', false);
   now = l; draft = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
   setDepth(); marks(); paintNow(); $('secbox').classList.toggle('waiting', !l.image); pump(); detail(); paint(); showFence();
 }
 function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, lines.indexOf(now) + by))]); }
+
+// ---- sections cut from a volume -----------------------------------------
+// An ASCII export has no survey lines, so sections are cut from its volume and treated as lines.
+const isCut = () => !!lines[0]?.cut, sectioned = () => !!volume && (volume.source === 'lines' || isCut());
+const called = l => l.cut && !l.track ? l.run : `run ${l.run}`;
+let local = false, toLL = null, volumeFiles = [];
+const georef = (e, n) => [0, ...toLL(e, n), e, n];
+const corners = () => { const [w, s, e, n] = volume.info.area; return [[w, s], [e, s], [w, n], [e, n]].map(q => georef(...q)); };
+/** The files do not say which UTM zone they are in. Coordinates too small for UTM are drawn without a photo. */
+function setZone() {
+  const [e, n] = volume.info.area, [z, h] = $('zone').value.split(' '); local = !(e >= 1e5 && e < 1e6 && n >= 1e4 && n < 1e7);
+  toLL = local ? (x, y) => [(x - e) / 111320, (y - n) / 110574] : utm(+z, h === 'S'); document.body.classList.toggle('local', local);
+}
+function rezone() { setZone(); for (const l of lines) l.fixes = l.path.map(p => georef(p[1], p[2])); fitCoordinates(); }
+$('zone').append(...['S', 'N'].flatMap(h => Array.from({ length: 60 }, (_, i) => new Option(`${i + 1} ${h}`)))); $('zone').value = '50 S';
+try { const z = localStorage.getItem('zone'); if (z) $('zone').value = z; } catch { /* storage is off */ }
+$('zone').onchange = attempt(async () => { try { localStorage.setItem('zone', $('zone').value); } catch { /* storage is off */ } spans = []; paintRules(); rezone(); await drawMap(); await gridSea(); slice(); });
+function makeCut(name, path, drawn) {
+  const i = volume.info, length = path.reduce((a, p, k) => a + (k && Math.hypot(p[0] - path[k - 1][0], p[1] - path[k - 1][1])), 0), id = Math.max(0, ...lines.map(l => l.id)) + 1;
+  return { ...makeLine(id, name, null, { fixes: path.map(p => georef(...p)), time: '', length, pings: Math.max(50, Math.ceil(length / i.cell * 2)), samples: Math.ceil(i.to / i.dz), dz: i.dz }), on: true, cut: { path }, drawn };
+}
+/** Some exports hold the survey lines themselves, so those are the sections. Named by time where the file name gives one. */
+function trackLines(t) {
+  const name = q => { const n = stem(volumeFiles[q.file] || `Line ${q.file + 1}`), m = n.match(/\d{8}_(\d{6})/); return m ? m[1] : n; }, seen = {};
+  return t.map(q => { const n = name(q), k = seen[n] = (seen[n] || 0) + 1; return { name: k > 1 ? `${n} part ${k}` : n, path: q.path }; }).sort((a, b) => a.name.localeCompare(b.name));
+}
+/** Replaces the sections with a new set for the volume just opened. */
+function cutUp() {
+  const { info: i, bed } = volume, { step, cuts } = i.tracks ? { step: 0, cuts: trackLines(i.tracks) } : sections(i, bed), d = [...bed].filter(Number.isFinite).sort((p, q) => p - q), q = p => d[Math.floor((d.length - 1) * p)];
+  lines.length = 0; now = null; volume.step = step; setZone(); for (const c of cuts) lines.push({ ...makeCut(c.name, c.path), track: !!i.tracks }); if (!lines.length) return;
+  const first = lines.filter(l => l.name.startsWith(lines[0].name.split(' ')[0])); lines[0].middle = first[first.length >> 1].run; document.body.classList.add('cuts');
+  home = [Math.max(0, Math.floor(i.from * 2) / 2, Math.floor((q(0.02) - 0.7) * 2) / 2), Math.min(Math.ceil(i.to * 2) / 2, Math.ceil((q(0.98) + 2) * 2) / 2)];
+}
+function cutRow(l) {
+  const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('span'); b.textContent = l.run; s.textContent = `${Math.round(l.length)} m`; b.append(s); b.onclick = () => pick(l); li.append(b); l.row = li;
+  if (l.drawn) { const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.title = 'Remove this section'; x.setAttribute('aria-label', `Remove ${l.run}`); x.onclick = () => { const i = lines.indexOf(l); lines.splice(i, 1); listLines(); paintTracks(); pick(l === now ? lines[Math.min(i, lines.length - 1)] : now); }; li.append(x); }
+  return li;
+}
+function setDrawing(on) { drawing = on; if (on && measuring) setMeasuring(false); $('m-cut').setAttribute('aria-pressed', on); if (map) map.getCanvas().style.cursor = on ? 'crosshair' : ''; say(on ? 'Drag across the map to cut a section' : ''); }
+$('m-cut').onclick = () => { if (map) setDrawing(!drawing); };
+/** A section drawn on the map, from two places in longitude and latitude. */
+function addCut(r) {
+  const t = trim(volume.info, volume.bed, ...r.map(q => fit.en(...q))); if (!t || Math.hypot(t[1][0] - t[0][0], t[1][1] - t[0][1]) < 2 * volume.info.cell) return say('That does not cross the data. Drag across the coloured area.', true);
+  const l = makeCut(`Section ${1 + Math.max(0, ...lines.filter(q => q.drawn).map(q => +q.name.split(' ')[1] || 0))}`, t, true); lines.push(l); setDrawing(false); listLines(); paintTracks(); pick(l);
+}
 
 // ---- section images -----------------------------------------------------
 const ready = l => l?.image?.key === filterKey();
@@ -144,21 +193,21 @@ function pump() {
   for (const w of pool) {
     if (w.busy) continue;
     let best = null, d = Infinity;
-    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (everything || !l.file.url || k < 5)) { best = l; d = k; } });
+    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (everything || !l.file?.url || k < 5)) { best = l; d = k; } });
     if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
-    const l = best; l.asked = key; w.busy = true;
-    w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: Math.min(1200, l.pings) })
-      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols: Math.min(1200, l.pings), rows: l.samples, dz: l.dz, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
+    const l = best, cols = Math.min(1200, l.pings), i = l.cut && volume.info; l.asked = key; w.busy = true;
+    (i ? ask('cut', { ...l.cut, width: cols }) : w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols }))
+      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols, rows: i ? i.nz : l.samples, dz: l.dz, skip: i ? -i.from / i.dz : 4, gaps: !!i, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
       .catch(e => { if (l === now) say(e.message, true); }).finally(() => { w.busy = false; pump(); });
   }
 }
 /** Sharper columns for a cropped part. The whole-line image stands in until they arrive. */
 const detail = latest(async () => {
-  const l = now, c = l?.crop, key = filterKey(); if (!c || c.b - c.a > 0.7 * l.length) return;
+  const l = now, c = l?.crop, key = filterKey(); if (!c || l.cut || c.b - c.a > 0.7 * l.length) return;
   const m = (c.b - c.a) * 0.25, a = Math.max(0, c.a - m), b = Math.min(l.length, c.b + m); if (l.close?.key === key && l.close.a <= c.a && l.close.b >= c.b && l.close.b - l.close.a < 2.5 * (c.b - c.a)) return;
   const cols = Math.min(1600, Math.max(50, Math.round(l.pings * (b - a) / l.length))), w = pool.find(q => !q.busy) || pool[0];
   const img = new Uint8Array(await w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols, a: a / l.length, b: b / l.length }));
-  if (key === filterKey()) { l.close = { key, img, cols, rows: l.samples, dz: l.dz, a, b }; if (l === now) paint(); }
+  if (key === filterKey()) { l.close = { key, img, cols, rows: l.samples, dz: l.dz, skip: 4, a, b }; if (l === now) paint(); }
 });
 /** Opening depth range: around the sharpest jump from quiet to loud below 0.5 m. */
 function firstDepth(s) {
@@ -178,7 +227,7 @@ function setDepth() { if (!now || !home) return; const r = range(); $('from').va
 function options(l, scale, bare) {
   const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
   if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
-  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), floor: val('floor'), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, run ${l.run}` };
+  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), floor: val('floor'), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
@@ -275,7 +324,7 @@ function place(l, m) {
   const p = l.path, s = m * p.at(-1)[0] / l.length; let i = 1; while (i < p.length - 1 && p[i][0] < s) i++;
   const [a, b] = [p[i - 1], p[i]], t = b[0] > a[0] ? Math.max(0, Math.min(1, (s - a[0]) / (b[0] - a[0]))) : 0; const mix = (u, v) => u + t * (v - u), f = l.fixes[i - 1], g = l.fixes[i]; return [mix(a[1], b[1]), mix(a[2], b[2]), mix(f[1], g[1]), mix(f[2], g[2])];
 }
-function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${l.run}.png`); done(); }); }); }
+function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${slug(l.run)}.png`); done(); }); }); }
 $('savefig').onclick = () => { if (now?.image) saveFigure(now); };
 $('saveall').onclick = attempt(async () => {
   const on = lines.filter(l => l.on); $('saveall').disabled = everything = true; pump();
@@ -288,7 +337,9 @@ const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
+  if (!now) return;
   const w = { workspace: 1, site: siteName(), example, depths: home, current: stem(now.name), settings: Object.fromEntries(KEPT.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])), map: spans,
+    ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, labels: l.labels, measures: l.measures.map(q => ({ a: spotOf(q.a), b: spotOf(q.b) })) }])) };
   download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Drop it back in to pick up where you left off.');
 };
@@ -296,6 +347,10 @@ function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* 
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite), point = p => p && ok(p.m, p.d); saved = null; let hit = 0;
+  if (isCut()) {
+    if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
+    for (const q of w.drawn || []) if (q.path?.length > 1 && ok(...q.path.flat()) && !lines.some(l => l.name === q.name)) lines.push(makeCut(String(q.name), q.path, true));
+  }
   for (const l of lines) {
     const q = w.lines[stem(l.name)]; if (!q) continue; hit++; l.on = q.on !== false; const c = q.crop;
     l.crop = c && ok(c.a, c.b, c.from, c.to) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null;
@@ -312,7 +367,7 @@ async function applyWorkspace() {
 // ---- map ----------------------------------------------------------------
 /** Least-squares plane from metres to degrees, so no projection library is needed at site scale. */
 function fitCoordinates() {
-  const p = lines.flatMap(l => l.fixes); if (p.length < 3) { fit = null; return; }
+  const p = isCut() ? corners() : lines.flatMap(l => l.fixes); if (p.length < 3) { fit = null; return; }
   const m = i => p.reduce((a, q) => a + q[i], 0) / p.length, [x0, y0, u0, v0] = [m(3), m(4), m(1), m(2)]; let xx = 0, xy = 0, yy = 0, xu = 0, yu = 0, xv = 0, yv = 0;
   for (const q of p) { const x = q[3] - x0, y = q[4] - y0, u = q[1] - u0, v = q[2] - v0; xx += x * x; xy += x * y; yy += y * y; xu += x * u; yu += y * u; xv += x * v; yv += y * v; }
   const D = xx * yy - xy * xy; if (D < 1e-6) { fit = null; return; }
@@ -330,12 +385,13 @@ const paintNow = frameOnce(() => {
 /** Longitude and latitude a distance along a line. */
 function along(l, m) { const p = l.path, f = l.fixes; let i = 1; while (i < p.length - 1 && p[i][0] < m) i++; const d = p[i][0] - p[i - 1][0], t = d ? Math.max(0, Math.min(1, (m - p[i - 1][0]) / d)) : 0; return [f[i - 1][1] + t * (f[i][1] - f[i - 1][1]), f[i - 1][2] + t * (f[i][2] - f[i - 1][2])]; }
 async function drawMap() {
-  const b = new maplibregl.LngLatBounds(), a = fit && lines.some(l => l.on) ? area('auto') : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * 0.3;
+  const b = new maplibregl.LngLatBounds(), a = isCut() ? volume.info.area : fit && lines.some(l => l.on) ? area('auto') : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * (isCut() ? 0.05 : 0.3);
   // Open on the busiest part of the survey, not on the run out to it.
   if (a?.every(Number.isFinite)) { b.extend(fit.ll(a[0] - m, a[1] - m)); b.extend(fit.ll(a[2] + m, a[3] + m)); } else for (const l of lines) for (const f of l.fixes) b.extend([f[1], f[2]]);
-  if (map) { paintTracks(); paintNow(); map.fitBounds(b, { padding: 20, animate: false }); return; }
+  const padding = isCut() ? { top: 84, bottom: 34, left: 20, right: 20 } : 20, photo = () => map.setLayoutProperty('photo', 'visibility', isCut() && local ? 'none' : 'visible');
+  if (map) { photo(); paintTracks(); paintNow(); map.fitBounds(b, { padding, animate: false }); return; }
   map = new maplibregl.Map({
-    container: 'map', bounds: b, fitBoundsOptions: { padding: 20 }, maxZoom: 24, attributionControl: { compact: false }, canvasContextAttributes: { preserveDrawingBuffer: true },
+    container: 'map', bounds: b, fitBoundsOptions: { padding }, maxZoom: 24, attributionControl: { compact: false }, canvasContextAttributes: { preserveDrawingBuffer: true },
     style: { version: 8, sources: { photo: { type: 'raster', tileSize: 256, maxzoom: 19, tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], attribution: 'Imagery: Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': '#dfe5e8' } }, { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-saturation': -0.35 } }] },
   });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true })); map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
@@ -350,17 +406,17 @@ async function drawMap() {
   map.addLayer({ id: 'rule2', type: 'line', source: 'rule', layout: round, paint: { 'line-color': '#17202a', 'line-width': 2 } });
   map.addLayer({ id: 'hit', type: 'line', source: 'tracks', paint: { 'line-width': 12, 'line-opacity': 0 } });
   map.addLayer({ id: 'spot', type: 'circle', source: 'spot', paint: { 'circle-radius': 6, 'circle-color': O, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-  map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring) pick(l); });
-  map.on('mouseenter', 'hit', () => { if (!measuring) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring) map.getCanvas().style.cursor = ''; });
-  let a0 = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if (measuring && !(e.points?.length > 1)) { e.preventDefault(); a0 = at(e); } }, over = e => { if (a0) paintRules([a0, at(e)]); }, up = e => { if (!a0) return; const r = [a0, at(e)]; a0 = null; if (distance(r) > 0.05) spans.push(r); paintRules(); };
+  map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring && !drawing) pick(l); });
+  map.on('mouseenter', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = ''; });
+  let a0 = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); a0 = at(e); } }, over = e => { if (a0) paintRules([a0, at(e)]); }, up = e => { if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); };
   map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
-  paintTracks(); paintNow();
+  photo(); paintTracks(); paintNow();
 }
 const spotAt = frameOnce(() => map?.getSource('spot')?.setData(FC(spot && now ? [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: along(now, spot.m) } }] : [])));
 let spot = null; function showSpot(p) { if (!p && !spot) return; spot = p; spotAt(); }
 
 // Measuring on the map.
-let measuring = false, tags = [];
+let measuring = false, drawing = false, tags = [];
 const distance = ([a, b]) => new maplibregl.LngLat(...a).distanceTo(new maplibregl.LngLat(...b));
 function ruleText(r) { const [a, b] = r, w = Math.cos(a[1] * Math.PI / 180), d = distance(r), t = (Math.atan2((b[0] - a[0]) * w, b[1] - a[1]) * 180 / Math.PI + 360) % 360; return `${d < 100 ? d.toFixed(2) : d.toFixed(0)} m, ${String(Math.round(t) % 360).padStart(3, '0')}°`; }
 function paintRules(extra) {
@@ -368,7 +424,7 @@ function paintRules(extra) {
   while (tags.length > r.length) tags.pop().remove();
   r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); });
 }
-function setMeasuring(on) { measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
+function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
 $('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
 $('savemap').onclick = () => {
   if (!map) return; map.once('render', () => {
@@ -387,10 +443,10 @@ function overlay(id, picture, e, before) {
   if (map.getSource(id)) map.getSource(id).updateImage({ url, coordinates }); else { map.addSource(id, { type: 'image', url, coordinates }); map.addLayer({ id, type: 'raster', source: id, paint: { 'raster-fade-duration': 0 } }, before); }
 }
 const slice = latest(async () => {
-  const ok = volume?.source === 'lines' && fit && map?.getLayer('now'), top = val('slice'); $('slicebox').hidden = !ok; if (map?.getLayer('tracks')) map.setPaintProperty('tracks', 'line-opacity', FADE(ok && top ? 0.3 : 1));
-  $('sliceout').textContent = top ? `${Math.round(top * 100)}–${Math.round(top * 100 + 10)} cm` : 'off';
+  const ok = sectioned() && fit && map?.getLayer('now'), top = val('slice'), thick = Math.max(0.1, volume?.info.dz || 0); $('slicebox').hidden = !ok; if (map?.getLayer('tracks')) map.setPaintProperty('tracks', 'line-opacity', FADE(ok && top ? 0.3 : 1));
+  $('sliceout').textContent = top ? `${Math.round(top * 100)}–${Math.round((top + thick) * 100)} cm` : 'off';
   if (ok && top) {
-    const { nx, ny, cell, area: a } = volume.info, b = new Uint8Array(await ask('plan', { top, bottom: top + 0.1 })), c = document.createElement('canvas'); c.width = nx; c.height = ny; const g = c.getContext('2d'), im = g.createImageData(nx, ny);
+    const { nx, ny, cell, area: a } = volume.info, b = new Uint8Array(await ask('plan', { top, bottom: top + thick })), c = document.createElement('canvas'); c.width = nx; c.height = ny; const g = c.getContext('2d'), im = g.createImageData(nx, ny);
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const v = b[(ny - 1 - y) * nx + x], t = v / 255; if (v) im.data.set([...colour(palettes.magma, t), 255 * Math.min(1, 0.25 + t * 1.3)], (y * nx + x) * 4); }
     g.putImageData(im, 0, 0); overlay('slice', c, [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'now');
   }
@@ -415,9 +471,9 @@ function profile(l) {
   const p = l.path, total = p.at(-1)?.[0], out = []; l.under = { key, p: null }; if (!total) return null;
   for (let i = 1; i < p.length; i++) { const n = Math.max(1, Math.round((p[i][0] - p[i - 1][0]) / 0.2)); for (let k = 0; k < n; k++) { const q = p[i].map((v, c) => p[i - 1][c] + k / n * (v - p[i - 1][c])); out.push([q[0] / total * l.length, -heightAt(seaMap, q[1], q[2])]); } }
   // First return in each column, against the usual strength of the bed.
-  const a = Math.max(0, Math.round(home[0] / s.dz) + 4), b = Math.min(s.rows, Math.round(home[1] / s.dz) + 4), cols = out.map(q => Math.min(s.cols - 1, Math.floor(q[0] / l.length * s.cols))), v = (y, c) => strength[s.img[y * s.cols + c]];
+  const a = Math.max(0, Math.round(home[0] / s.dz + s.skip)), b = Math.min(s.rows, Math.round(home[1] / s.dz + s.skip)), cols = out.map(q => Math.min(s.cols - 1, Math.floor(q[0] / l.length * s.cols))), v = (y, c) => strength[s.img[y * s.cols + c]];
   const peaks = cols.map(c => { let m = 0; for (let y = a; y < b; y++) m = Math.max(m, v(y, c)); return m; }), usual = mid([...peaks]);
-  const gap = mid(out.map((q, i) => { const lim = 0.4 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - 4) * s.dz - q[1]; return NaN; }));
+  const gap = mid(out.map((q, i) => { const lim = 0.4 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - s.skip) * s.dz - q[1]; return NaN; }));
   return l.under.p = Number.isFinite(gap) ? out.map(q => [q[0], q[1] + gap]) : null;
 }
 $('m-palette').oninput = attempt(async () => { const p = $('m-palette').value; if (volume?.sea) site.seaPaint(p, relief(volume.sea, p)); if (seaMap) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, p), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); } cutSoon(); });
@@ -455,7 +511,7 @@ function volumePlan(on = lines.filter(l => l.on)) {
 const volumeKey = () => volumePlan().key;
 /** Builds the 3D again only if the lines, filters or area have changed. */
 const ensureVolume = latest(async () => {
-  const on = lines.filter(l => l.on); if (!on.length) return;
+  const on = lines.filter(l => l.on && !l.cut); if (!on.length) return;
   if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
   const { a, spec, key } = volumePlan(on); if (volume?.key === key) return busy();
   busy('Building 3D');
@@ -470,11 +526,21 @@ const ensureVolume = latest(async () => {
   } finally { busy(); }
 });
 for (const id of ['b-area', 'b-cell', 'b-reach']) $(id).onchange = ensureVolume;
-const openVolume = attempt(async (file, name) => { document.querySelector('[data-go=site]').disabled = false; show('site'); busy('Opening'); try { const info = await ask(/\.sbpv$/i.test(file.name) ? 'load' : 'ascii', { file }); await setVolume(info, name, 'file'); say(''); } finally { busy(); } });
+const openVolume = attempt(async (files, name) => {
+  // With no raw lines there are sections to cut, so it opens on those. Beside raw lines it opens in 3D.
+  const alone = !lines.length || isCut(), was = view(), title = $('site').value;
+  if (alone) { show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
+  try {
+    volumeFiles = files.map(f => f.name); await setVolume(await (/\.sbpv$/i.test(files[0].name) ? ask('load', { file: files[0] }) : ask('ascii', { files })), name, 'file');
+    document.querySelector('[data-go=site]').disabled = false; if (!alone) return say('');
+    if (!lines.length) { show('site'); return say(''); }
+    openLines(lines[0].middle); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); if (saved) await applyWorkspace();
+  } catch (e) { show(was); $('site').value = title; throw e; } finally { busy(); $('secbox').classList.toggle('waiting', !!now && !now.image); }
+});
 async function setVolume(info, name, source, key) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key }; const own = source === 'lines';
-  volume.bed = new Float32Array(await ask('bed')); site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
-  $('rebuild').hidden = $('s-fencebox').hidden = $('linekeys').hidden = !own; if (!own) $('s-fence').checked = false;
+  volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) cutUp(); site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
+  $('rebuild').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   // Send the graphics card about a million of the strongest points; it does the cutting from there.
   const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
   site.setPoints(await ask('base', { level: Math.min(low, 254) })); refined = ''; $('v-level').min = Math.min(0.95, low / 255);
@@ -508,7 +574,7 @@ function paintSeaKey() {
 function tell(l, n) {
   for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`], ['m-opacity', `${Math.round(val('m-opacity') * 100)}%`], ['m-nudge', cm(val('m-nudge'))]]) $(id).nextElementSibling.textContent = t;
   const seen = !$('s-seabox').hidden, on = seen && $('s-sea').checked; $('m-quick').hidden = !on; $('m-more').hidden = !seen; $('seakey').hidden = !on; if (on) paintSeaKey();
-  const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, run ${now.run}` : volume.name;
+  const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, ${called(now)}` : volume.name;
   const k = `${p} ${depth} ${depth ? `${l.top} ${l.bottom}` : ''}`; if (tell.k === k) return; tell.k = k;
   const c = bar(palettes[p === 'grey' ? 'greyOnBlack' : p], onBlack);
   const d = document.createElement('div'); d.innerHTML = depth ? `<span>${cm(l.top)}</span><span>below bed</span><span>${cm(l.bottom)}</span>` : '<span>Weaker</span><span>Stronger</span>'; $('key').replaceChildren(c, d);
@@ -518,8 +584,8 @@ for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-siz
 $('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
 /** The current line as a curtain in the 3D. */
 const showFence = frameOnce(() => {
-  if (!site || volume?.source !== 'lines' || !$('s-fence').checked || !now?.image || !home || view() !== 'site') return;
-  const c = document.createElement('canvas'); c.width = now.image.cols; c.height = 400; const o = options(now, 1, true); drawSection(c, now.image, o); site.setFence(now.path, c, o.from, o.to); $('volname').textContent = `${volume.name}, run ${now.run}`;
+  if (!site || !sectioned() || !$('s-fence').checked || !now?.image || !home || view() !== 'site') return;
+  const c = document.createElement('canvas'); c.width = now.image.cols; c.height = 400; const o = options(now, 1, true); drawSection(c, now.image, o); site.setFence(now.path, c, o.from, o.to); $('volname').textContent = `${volume.name}, ${called(now)}`;
 });
 $('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclick = () => site?.view('side', true); $('v-reset').onclick = () => site?.view('home', true);
 $('v-image').onclick = () => download(site.image(), `${slug(volume.name)}_3d.png`);
@@ -528,14 +594,14 @@ $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob(
 // ---- keys ---------------------------------------------------------------
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
-  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (anchor) hang(null); else if (tool) setTool(''); else if (now?.crop) crop(null); }
+  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (drawing) setDrawing(false); else if (anchor) hang(null); else if (tool) setTool(''); else if (now?.crop) crop(null); }
   if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
   const by = /Down|Right/.test(e.key) ? 1 : -1;
   if (view() === 'lines') { e.preventDefault(); step(by); }
   if (view() === 'site' && volume) {
     e.preventDefault();
     if (/Up|Down/.test(e.key)) { $('v-top').value = val('v-top') + by * 0.05; if (val('v-bottom') < val('v-top') + 0.1) $('v-bottom').value = val('v-top') + 0.1; cutSoon(); }
-    else if (volume.source === 'lines') { if (!$('s-fence').checked) { $('s-fence').checked = true; showFence(); cutSoon(); } else step(by); }
+    else if (sectioned()) { if (!$('s-fence').checked) { $('s-fence').checked = true; showFence(); cutSoon(); } else step(by); }
   }
 });
 // A slider keeps the arrow keys only if it was reached with the keyboard.

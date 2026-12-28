@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=fd1b9393">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fd1b9393","./figure.js":"./figure.js?v=fd1b9393","./site3d.js":"./site3d.js?v=fd1b9393","./palettes.js":"./palettes.js?v=fd1b9393"}}</script>
-<script type="module" src="app.js?v=fd1b9393"></script>
+<link rel="stylesheet" href="style.css?v=b3ae89d5">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b3ae89d5","./figure.js":"./figure.js?v=b3ae89d5","./site3d.js":"./site3d.js?v=b3ae89d5","./cuts.js":"./cuts.js?v=b3ae89d5","./palettes.js":"./palettes.js?v=b3ae89d5"}}</script>
+<script type="module" src="app.js?v=b3ae89d5"></script>
 </head>
 <body data-view="start">
 <header>
@@ -22,7 +22,7 @@
 <main id="start">
   <h1>Winwell sub-bottom profiling viewer</h1>
   <p class="lead">Drop in Innomar .raw or .txt files.</p>
-  <p>Raw files give you a section for every line, a map and a 3D view. ASCII exports open in 3D.</p>
+  <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
   <p>Got multibeam? Drop it in too, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
   <p>Files stay on your computer.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
@@ -44,9 +44,11 @@
     <div id="map"></div>
     <div class="tools" id="maptools">
       <button id="m-measure" aria-pressed="false">Measure</button>
+      <button id="m-cut" class="cutonly" aria-pressed="false" title="Drag across the map to cut a section there">Draw section</button>
       <label class="button" id="addsea" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile" accept=".txt,.xyz,.asc,.csv,.pts"></label>
       <label id="seabox" hidden><input type="checkbox" id="m-sea" checked> Multibeam</label>
       <label id="slicebox" hidden>Buried layer <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
+      <label class="cutonly" id="zonebox" title="The UTM zone of your eastings and northings. The file does not say.">Zone <select id="zone"></select></label>
       <button id="savemap">Save map</button>
     </div>
   </section>
@@ -59,7 +61,7 @@
         <label>Colours <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label>Hide weak <input id="floor" type="range" min="0" max="0.8" step="0.01" value="0.25"><output></output></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
-        <hr>
+        <div class="rawonly"><hr>
         <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
         <label><input type="checkbox" id="f-band" checked> Keep 5–15 kHz</label>
         <label><input type="checkbox" id="f-ring"> Remove ringing</label>
@@ -67,8 +69,8 @@
         <label>Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="3"><output></output></label>
         <label>Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="1"><output></output></label>
         <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
+        <p>Channel and filters also apply to the 3D.</p></div>
         <button id="f-reset">Reset</button>
-        <p>Channel and filters also apply to the 3D.</p>
       </div></details>
       <button id="savefig">Save figure</button>
     </div>

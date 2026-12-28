@@ -32,13 +32,14 @@ const does = {
     for (let i = 0; i < jobs.length; i++) { await open(jobs[i]); go(x.grid_add(nums(filters), hf)); postMessage({ progress: (i + 1) / jobs.length }); }
     return json(go(x.grid_finish(nums(filters), hf)));
   },
-  async ascii({ file }) { const b = await bytes(file); return json(go(x.ascii(put(b), b.length))); },
+  async ascii({ files }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0)); } return json(go(x.ascii_finish())); },
   async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
   base: ({ level }) => go(x.base(level)),
   bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),
   surface({ level, top, bottom, speck }) { const o = go(x.surface(level, top, bottom, speck)), s = x.out_split(); return { pos: o.slice(0, s), idx: o.slice(s) }; },
   bed: () => go(x.bed()), save: () => go(x.save()),
   histogram: ({ top, bottom }) => go(x.histogram(top, bottom)),
+  cut: ({ path, width }) => go(x.slab(nums(path.flat()), path.length, width)),
   plan: ({ top, bottom }) => go(x.plan(top, bottom)),
 };
 // Multibeam: X Y Z text. Heights may be given up or down; they are kept as heights, so deeper is lower.

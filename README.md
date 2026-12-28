@@ -11,7 +11,7 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 ## Files it opens
 
 - **Innomar `.raw`**: sections, map and 3D.
-- **Innomar ASCII** (`X Y Z strength`): 3D only.
+- **Innomar ASCII** (`X Y Z strength`): the same, from a grid or from exported lines. Grids get sections cut along and across them, and you can draw your own on the map.
 - **Multibeam** (`X Y Z` text, on the same grid as your lines): shown on the map, sections and 3D.
 - **Workspace `.json`**: labels, measurements and settings you saved earlier. Add it with the same survey files.
 
@@ -22,7 +22,7 @@ Open the viewer in the headset's browser, go to 3D and press **View in AR**. Pin
 ## Before you rely on it
 
 - The `.raw` reader was worked out from one survey with one system. Check your results against Innomar's ISE software.
-- Coordinates need to be in metres, in UTM or MGA.
+- Coordinates need to be in metres, in UTM or MGA. ASCII files don't give their zone, so set it on the map. It starts at 50 S (Perth).
 - Depths are below the transducer, with no tide correction.
 - Multibeam is shifted up or down to match the profiler's bed. The 3D settings show by how much.
 

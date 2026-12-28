@@ -27,7 +27,9 @@ pub struct Builder {
 }
 
 /// Voxels are u8: 0 is no data, 1 to 255 is log strength. Depth runs fastest, then east, then north.
-pub struct Volume { pub spec: Spec, pub nx: usize, pub ny: usize, pub nz: usize, pub vox: Vec<u8>, pub bed: Vec<u16>, pub info: String }
+pub struct Volume { pub spec: Spec, pub nx: usize, pub ny: usize, pub nz: usize, pub vox: Vec<u8>, pub bed: Vec<u16>, pub info: String,
+    /// Log strength of voxel values 1 and 255.
+    pub log: [f32; 2] }
 
 fn peak(v: &[f32]) -> f32 { v.iter().cloned().fold(0.0, f32::max) }
 fn middle(mut v: Vec<f32>) -> f32 { v.sort_by(f32::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) }
@@ -85,7 +87,8 @@ impl Builder {
             let k = (((d - self.spec.from) / self.spec.dz) as usize).min(self.nz - 1);
             let v = &mut self.sum[c * self.nz + k];
             *v = v.max(p[3] as f32);
-            self.hits[c] = 1;
+            // Exports write 0 where the survey never went.
+            if p[3] > 0.0 { self.hits[c] = 1; }
         }
         self.lines += 1;
     }
@@ -152,9 +155,9 @@ impl Builder {
             Some(if k.abs_diff(m) > odd { m } else { k })
         }).collect();
         let bed = (0..nx * ny).map(|c| if vox[c * nz] == 0 { NO_BED } else { near(&kept, c, 2, 1).map_or(NO_BED, |k| k as u16) }).collect();
-        let info = format!("{{\"version\":1,\"nx\":{nx},\"ny\":{ny},\"nz\":{nz},\"cell\":{},\"dz\":{},\"reach\":{},\"from\":{},\"to\":{},\"area\":[{:.2},{:.2},{:.2},{:.2}],\"lines\":{},\"pings\":{},\"crossed_pct\":{:.0},\"bed_agreement_cm\":{agree},\"crossings\":{},\"note\":\"{}\"}}",
+        let info = format!("{{\"version\":1,\"nx\":{nx},\"ny\":{ny},\"nz\":{nz},\"cell\":{},\"dz\":{},\"reach\":{},\"from\":{},\"to\":{},\"area\":[{:.2},{:.2},{:.2},{:.2}],\"lines\":{},\"pings\":{},\"crossed_pct\":{:.0},\"bed_agreement_cm\":{agree},\"log\":[{lo:.4},{hi:.4}],\"crossings\":{},\"note\":\"{}\"}}",
             s.cell, s.dz, s.reach, s.from, s.to, s.area[0], s.area[1], s.area[2], s.area[3], self.lines, self.pings, 100.0 * surveyed as f64 / (nx * ny) as f64, gaps.len(), note.replace(['"', '\\'], ""));
-        Ok(Volume { spec: s, nx, ny, nz, vox, bed, info })
+        Ok(Volume { spec: s, nx, ny, nz, vox, bed, info, log: [lo, hi] })
     }
 }
 
@@ -192,12 +195,14 @@ impl Volume {
         };
         let (nx, ny, nz) = (get("nx")? as usize, get("ny")? as usize, get("nz")? as usize);
         let area: Vec<f64> = info.split("\"area\":[").nth(1).and_then(|s| s.split(']').next()).ok_or_else(bad)?.split(',').filter_map(|v| v.parse().ok()).collect();
+        // Volumes saved by earlier versions lack the scale, so take a usual one.
+        let log: Vec<f32> = info.split("\"log\":[").nth(1).and_then(|s| s.split(']').next()).map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
         let columns = nx.checked_mul(ny).ok_or_else(bad)?;
         let size = columns.checked_mul(nz).and_then(|v| v.checked_add(columns * 2)).ok_or_else(bad)?;
         let d = &b[8 + n..];
         if d.len() != size || columns == 0 { return Err(bad()); }
         Ok(Volume { nx, ny, nz, bed: d[..columns * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(), vox: d[columns * 2..].to_vec(),
-            spec: Spec { cell: get("cell")?, dz: get("dz")?, reach: get("reach")?, from: get("from")?, to: get("to")?, area: area.try_into().map_err(|_| bad())? }, info })
+            spec: Spec { cell: get("cell")?, dz: get("dz")?, reach: get("reach")?, from: get("from")?, to: get("to")?, area: area.try_into().map_err(|_| bad())? }, info, log: log.try_into().unwrap_or([3.0, 9.0]) })
     }
 
     /// The volume with everything outside the cut set to 0, except the thin weak rim that lets
@@ -342,6 +347,33 @@ impl Volume {
         a
     }
 
+    /// An upright section along a path, `n` columns wide, one row per voxel of depth.
+    /// Bytes are on the same scale as a line's section, with 0 for no data.
+    pub fn slab(&self, path: &[[f64; 2]], n: usize) -> Vec<u8> {
+        let (nz, c, [lo, hi]) = (self.nz, &self.spec, self.log);
+        let lut: Vec<u8> = (0..256).map(|v| if v == 0 { 0 } else { (((lo + (v - 1) as f32 / 254.0 * (hi - lo)).exp().ln_1p() * 255.0 / 32768f32.ln()) + 0.5).clamp(1.0, 255.0) as u8 }).collect();
+        let mut img = vec![0u8; n * nz];
+        let long: Vec<f64> = path.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).collect();
+        let (total, mut k, mut gone) = (long.iter().sum::<f64>(), 0, 0.0);
+        if long.is_empty() { return img; }
+        for i in 0..n {
+            let m = (i as f64 + 0.5) / n as f64 * total;
+            while k + 1 < long.len() && gone + long[k] < m { gone += long[k]; k += 1; }
+            let (a, b, t) = (path[k], path[k + 1], if long[k] > 0.0 { (m - gone) / long[k] } else { 0.0 });
+            let (x, y) = ((a[0] + t * (b[0] - a[0]) - c.area[0]) / c.cell, (a[1] + t * (b[1] - a[1]) - c.area[1]) / c.cell);
+            let near: Vec<(usize, f32)> = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().filter_map(|(dx, dy)| {
+                let (p, q) = (x.floor() + dx, y.floor() + dy);
+                if p < 0.0 || q < 0.0 || p >= self.nx as f64 || q >= self.ny as f64 { return None; }
+                let (o, w) = (q as usize * self.nx + p as usize, ((1.0 - (x - p).abs()) * (1.0 - (y - q).abs())) as f32);
+                (self.vox[o * nz] > 0 && w > 0.0).then_some((o, w))
+            }).collect();
+            let all: f32 = near.iter().map(|q| q.1).sum();
+            if all < 0.4 { continue; }
+            for z in 0..nz { img[z * n + i] = lut[(near.iter().map(|(o, w)| self.vox[o * nz + z] as f32 * w).sum::<f32>() / all).round() as usize]; }
+        }
+        img
+    }
+
     /// Strongest return in a depth range below the bed, one byte per column, south row first.
     pub fn plan(&self, top: f64, bottom: f64) -> Vec<u8> {
         let (t, b, nz) = ((top / self.spec.dz).round() as i64, (bottom / self.spec.dz).round() as i64, self.nz as i64);
@@ -367,6 +399,30 @@ pub fn read_ascii(t: &str) -> Result<(Vec<[f64; 4]>, f64), String> {
     d.sort_unstable();
     let step = d.get(d.len() / 2).copied().unwrap_or(0);
     Ok((p, if (90..=125).contains(&step) { 0.1 } else { 1.0 }))
+}
+
+/// Some exports are not grids but the pings of survey lines, one after another. Returns the path of
+/// each line, thinned to a point every 25 cm, or nothing for a grid.
+pub fn tracks(p: &[[f64; 4]]) -> Vec<Vec<[f64; 2]>> {
+    let mut at: Vec<[f64; 2]> = p.iter().map(|q| [q[0], q[1]]).collect();
+    at.dedup();
+    let kinds = |f: &dyn Fn(&[f64; 2]) -> (i64, i64)| { let mut v: Vec<_> = at.iter().map(f).collect(); v.sort_unstable(); v.dedup(); v.len() };
+    let r = |v: f64| (v * 1000.0).round() as i64;
+    let (all, x, y) = (kinds(&|q| (r(q[0]), r(q[1]))), kinds(&|q| (r(q[0]), 0)), kinds(&|q| (r(q[1]), 0)));
+    // Grids reuse a few eastings and northings. Lines hardly repeat them, and visit each place once.
+    if all < 20 || x.max(y) * 4 < all || at.len() * 4 > all * 5 { return vec![]; }
+    let gap = |a: &[f64; 2], b: &[f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let mut d: Vec<f64> = at.windows(2).map(|w| gap(&w[0], &w[1])).collect();
+    d.sort_by(f64::total_cmp);
+    let jump = (d[d.len() / 2] * 20.0).max(2.0);
+    let mut out: Vec<Vec<[f64; 2]>> = vec![vec![at[0]]];
+    for w in at.windows(2) {
+        if gap(&w[0], &w[1]) > jump { out.last_mut().unwrap().push(w[0]); out.push(vec![w[1]]); }
+        else if gap(out.last().unwrap().last().unwrap(), &w[1]) >= 0.25 { out.last_mut().unwrap().push(w[1]); }
+    }
+    out.last_mut().unwrap().push(at[at.len() - 1]);
+    out.retain(|t| t.windows(2).map(|w| gap(&w[0], &w[1])).sum::<f64>() > 1.0);
+    out
 }
 
 #[cfg(test)]
@@ -397,6 +453,20 @@ mod tests {
         b.add_points(&p, 1.0);
         let v = b.finish("test").unwrap();
         assert!(v.bed.iter().all(|k| (*k as f64 * 0.02 + 1.0 - 1.5).abs() < 0.05));
+    }
+
+    #[test]
+    fn zeros_outside_the_survey_are_not_data() {
+        let mut b = Builder::new(Spec { area: [0.0, 0.0, 12.0, 3.0], ..spec() }).unwrap();
+        let mut p = vec![];
+        for i in 0..=120 { for j in 0..=30 { for k in 0..100 {
+            let z = 1.01 + k as f64 * 0.02;
+            p.push([i as f64 * 0.1, j as f64 * 0.1, -z, if i > 40 { 0.0 } else if (1.5..1.56).contains(&z) { 9000.0 } else { 20.0 }]);
+        } } }
+        b.add_points(&p, 1.0);
+        let v = b.finish("test").unwrap();
+        assert!((v.bed[15 * v.nx + 20] as f64 * 0.02 + 1.0 - 1.5).abs() < 0.05);
+        assert_eq!(v.bed[15 * v.nx + 90], NO_BED);
     }
 
     const C: Cut = Cut { level: 180, top: 0.2, bottom: 5.0, speck: 0 };
@@ -439,11 +509,34 @@ mod tests {
     }
 
     #[test]
+    fn a_section_cuts_through_the_cube() {
+        let (v, n) = (scene(), 80);
+        let s = v.slab(&[[0.0, 1.5], [1.0, 1.5], [4.0, 1.5]], n);
+        let at = |x: f64, z: f64| s[((z - 1.0) / 0.02) as usize * n + (x / 4.0 * n as f64) as usize];
+        assert_eq!(s.len(), n * v.nz);
+        assert!(at(2.0, 1.53) > at(2.0, 2.25) && at(2.0, 2.25) > at(0.6, 2.25) + 50 && at(3.4, 2.25) < at(2.0, 2.25) - 50);
+        // 9000 at the bed, on the scale used for a line's own section.
+        assert!((at(1.0, 1.53) as f32 - 9000f32.ln_1p() * 255.0 / 32768f32.ln()).abs() < 12.0, "{}", at(1.0, 1.53));
+        assert!(v.slab(&[[-3.0, 1.5], [-1.0, 1.5]], 10).iter().all(|b| *b == 0));
+        assert_eq!(Volume::load(&v.save()).unwrap().slab(&[[0.0, 1.5], [4.0, 1.5]], n), s);
+    }
+
+    #[test]
     fn save_and_load_round_trip() {
         let v = scene();
         let w = Volume::load(&v.save()).unwrap();
         assert!(w.vox == v.vox && w.bed == v.bed && w.spec.area == v.spec.area);
         assert!(Volume::load(&v.save()[..5000]).is_err());
+    }
+
+    #[test]
+    fn lines_are_told_from_grids() {
+        let deep = |x: f64, y: f64| (0..5).map(move |k| [(x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0, k as f64, 1.0]);
+        let line = |x: f64| (0..1000).flat_map(move |i| deep(x + i as f64 * 0.02, 5.0 + i as f64 * 0.011));
+        let t = tracks(&line(0.0).chain(line(100.0)).collect::<Vec<_>>());
+        assert_eq!(t.len(), 2);
+        assert!((t[0].windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum::<f64>() - 22.8).abs() < 0.3);
+        assert!(tracks(&(0..50).flat_map(|i| (0..40).flat_map(move |j| deep(i as f64 * 0.2, j as f64 * 0.2))).collect::<Vec<_>>()).is_empty());
     }
 
     #[test]
