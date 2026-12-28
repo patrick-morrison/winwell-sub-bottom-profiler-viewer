@@ -75,6 +75,7 @@ pub fn read(path: &Path) -> Result<RawFile, Error> {
 
 pub fn parse(name: &str, b: &[u8]) -> Result<RawFile, Error> {
     let bad = |m: &str| Error(format!("{name}: {m}"));
+    if crate::pack::is_packed(b) { return parse(name, &crate::pack::unpack(b).map_err(|e| bad(&e.0))?); }
     if b.len() < FILE_HEADER + PING_HEADER { return Err(bad("too short to hold a ping")); }
     if &b[..3] != b"SES" { return Err(bad("not an SES raw file")); }
     let h = &b[FILE_HEADER..];

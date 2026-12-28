@@ -80,16 +80,18 @@ export function ruler(g, k, a, b, text) {
   g.fillStyle = '#17202a'; g.fillRect(x - w / 2, y - 11 * k, w, 22 * k); g.fillStyle = '#fff'; g.fillText(text, x, y + k); g.font = `${12 * k}px system-ui, sans-serif`;
 }
 
+/** The usual range of heights in a grid, ignoring the odd stray value. */
+export function heights(s) { const v = Array.from(s.z).filter(Number.isFinite).sort((a, b) => a - b), lo = v[Math.floor(v.length * 0.02)]; return [lo, Math.max(lo + 0.1, v[Math.floor(v.length * 0.98)])]; }
 /** Shaded relief of a height grid, north up, coloured from deep to shallow. */
-export function relief(s, alpha = 1) {
+export function relief(s, palette = 'viridis') {
   const { nx, ny, z, cell } = s, c = document.createElement('canvas'); c.width = nx; c.height = ny;
-  const g = c.getContext('2d'), im = g.createImageData(nx, ny), v = Array.from(z).filter(Number.isFinite).sort((a, b) => a - b), lo = v[Math.floor(v.length * 0.02)], hi = Math.max(lo + 0.1, v[Math.floor(v.length * 0.98)]);
+  const g = c.getContext('2d'), im = g.createImageData(nx, ny), [lo, hi] = heights(s), p = palettes[palette];
   for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
     const o = y * nx + x; if (!Number.isFinite(z[o])) continue;
     const d = (a, b) => Number.isFinite(z[a]) && Number.isFinite(z[b]) ? z[a] - z[b] : 0;
     const sx = x && x < nx - 1 ? d(o + 1, o - 1) / cell / 2 : 0, sy = y && y < ny - 1 ? d(o + nx, o - nx) / cell / 2 : 0, e = 4, q = Math.hypot(sx * e, sy * e, 1);
-    const light = Math.max(0, (0.5 * sx * e - 0.5 * sy * e + 0.707) / q) / 0.707, rgb = colour(palettes.viridis, (z[o] - lo) / (hi - lo)), i = ((ny - 1 - y) * nx + x) * 4;
-    im.data.set([...rgb.map(p => (p * 0.75 + 45) * Math.min(1.35, 0.35 + 0.65 * light)), 255 * alpha], i);
+    const light = Math.max(0, (0.5 * sx * e - 0.5 * sy * e + 0.707) / q) / 0.707, rgb = colour(p, (z[o] - lo) / (hi - lo)), i = ((ny - 1 - y) * nx + x) * 4;
+    im.data.set([...rgb.map(v => (v * 0.75 + 45) * Math.min(1.35, 0.35 + 0.65 * light)), 255], i);
   }
   g.putImageData(im, 0, 0); return c;
 }

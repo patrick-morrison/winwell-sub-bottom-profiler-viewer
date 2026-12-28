@@ -3,29 +3,32 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sub-bottom viewer</title>
+<title>Winwell sub-bottom profiling viewer</title>
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=493af8bf">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=493af8bf","./site3d.js":"./site3d.js?v=493af8bf","./palettes.js":"./palettes.js?v=493af8bf"}}</script>
-<script type="module" src="app.js?v=493af8bf"></script>
+<link rel="stylesheet" href="style.css?v=366804fb">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=366804fb","./site3d.js":"./site3d.js?v=366804fb","./palettes.js":"./palettes.js?v=366804fb"}}</script>
+<script type="module" src="app.js?v=366804fb"></script>
 </head>
 <body data-view="start">
 <header>
-  <strong>Sub-bottom viewer</strong>
+  <strong>Winwell sub-bottom profiling viewer</strong>
   <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
   <span id="status" role="status"></span>
-  <label class="button"><input id="files" type="file" multiple accept=".raw,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
+  <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
 </header>
 
 <main id="start">
-  <h1>Drop in Innomar .raw or .txt files</h1>
-  <p>Raw files give you a section for every line, a map and a 3D view. ASCII exports open in 3D. Add a multibeam X Y Z file to compare. Nothing is uploaded.</p>
-  <label class="button big"><input id="files2" type="file" multiple accept=".raw,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
-  <p class="or">or open an example</p>
+  <h1>Winwell sub-bottom profiling viewer</h1>
+  <p class="lead">Drop in Innomar .raw or .txt files.</p>
+  <p>Raw files give you a section for every line, a map and a 3D view. ASCII exports open in 3D.</p>
+  <p>Got multibeam? Drop it in too, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
+  <p>Files stay on your computer.</p>
+  <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
+  <p class="or">or see an example</p>
   <div id="examples"></div>
-  <p id="credit" hidden></p>
+  <p id="credit" hidden>A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
 </main>
 
 <main id="lines">
@@ -33,12 +36,15 @@
     <input id="site" aria-label="Site name" value="Site name" spellcheck="false">
     <div id="summary"></div>
     <ul id="list"></ul>
+    <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
     <button id="saveall">Save all figures</button>
+    <button id="savework" title="Saves your labels, measurements, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
   </aside>
   <section id="mapwrap">
     <div id="map"></div>
     <div class="tools" id="maptools">
       <button id="m-measure" aria-pressed="false">Measure</button>
+      <label class="button" id="addsea" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile" accept=".txt,.xyz,.asc,.csv,.pts"></label>
       <label id="seabox" hidden><input type="checkbox" id="m-sea" checked> Multibeam</label>
       <label id="slicebox" hidden>Buried layer <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
       <button id="savemap">Save map</button>
@@ -46,7 +52,7 @@
   </section>
   <section id="secwrap">
     <div class="tools">
-      <div class="group" role="group" aria-label="Tool"><button data-tool="crop" aria-pressed="true" title="Drag a box to crop. Scroll or pinch to move around.">Crop</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label">Label</button></div>
+      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
       <label>Strength <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
       <details id="filters"><summary class="button">Adjust</summary><div class="pop">
@@ -68,14 +74,18 @@
     </div>
     <div id="secbox"><canvas id="sec"></canvas><div id="over"><button id="full" hidden>Full line</button><button id="clear" hidden>Clear marks</button></div><div id="box"></div><div id="tip"></div></div>
   </section>
+  <div class="grip" id="grip-side" title="Drag to resize. Double-click to reset."></div><div class="grip" id="grip-map" title="Drag to resize. Double-click to reset."></div>
 </main>
 
 <main id="site3d">
   <canvas id="gl"></canvas>
+  <div id="busy" role="status" hidden><i></i><span></span></div>
   <div id="bar">
     <fieldset><legend>Show</legend>
       <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label>
     </fieldset>
+    <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option><option value="grey">Greyscale</option></select></div>
+    <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
     <label class="quick">Hide weak <input id="v-level" type="range" min="0.05" max="0.98" step="0.005"></label>
     <details id="settings"><summary class="button">Settings</summary><div class="pop">
       <label>From <input id="v-top" type="range" min="-0.5" max="3" step="0.05" value="0.15"><output></output></label>
@@ -86,6 +96,10 @@
       <label>Opacity <input id="v-opacity" type="range" min="0.05" max="1" step="0.05" value="0.4"><output></output></label>
       <label>Colour <select id="v-colour"><option value="strength">Strength</option><option value="depth">Depth below bed</option></select></label>
       <label>Palette <select id="v-palette"><option value="magma">Magma</option><option value="viridis">Viridis</option><option value="rainbow">Rainbow</option><option value="grey">Greyscale</option></select></label>
+      <div id="m-more" hidden><hr>
+        <label>Multibeam <input id="m-opacity" type="range" min="0.1" max="1" step="0.05" value="0.75"><output></output></label>
+        <label>Raise <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
+      </div>
       <div id="rebuild" hidden><hr>
         <label>Area <select id="b-area"><option value="auto">Densest lines</option><option value="map">Map view</option><option value="all">All lines</option></select></label>
         <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
@@ -96,7 +110,7 @@
     </div></details>
   </div>
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
-  <div id="legend"><b id="volname"></b><div id="key"></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
+  <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
 </main>
 <div id="drop">Drop to add</div>
 </body>

@@ -38,10 +38,20 @@ export function makeSite(canvas, host) {
   const bedMat = new THREE.MeshStandardMaterial({ color: 0x8d99a3, roughness: 1, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false });
   const points = new THREE.Points(new THREE.BufferGeometry(), pointMat), surface = new THREE.Mesh(new THREE.BufferGeometry(), surfMat), bed = new THREE.Mesh(new THREE.BufferGeometry(), bedMat), marks = new THREE.Group();
   const sea = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.9, side: THREE.DoubleSide, transparent: true, opacity: 0.75 }));
+  // The same multibeam as soft points, coloured by height.
+  const seaRamp = new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1); seaRamp.colorSpace = THREE.SRGBColorSpace; seaRamp.magFilter = THREE.LinearFilter;
+  const seaU = { ramp: { value: seaRamp }, opacity: { value: 0.75 }, gap: { value: 0.1 }, size: uniforms.size, px: uniforms.px };
+  const cloud = new THREE.Points(new THREE.BufferGeometry(), new THREE.ShaderMaterial({ uniforms: seaU, transparent: true, depthWrite: false,
+    vertexShader: `attribute float h; varying float t; uniform float size,gap,px;
+      void main(){ t=h; vec4 p=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*p; gl_PointSize=clamp(size*2.2*gap*length(modelMatrix[0].xyz)*px*projectionMatrix[1][1]*.5/max(-p.z,.001),1.,60.); }`,
+    fragmentShader: `uniform sampler2D ramp; uniform float opacity; varying float t;
+      void main(){ float d=length(gl_PointCoord-.5)*2.; if(d>1.) discard; gl_FragColor=vec4(texture2D(ramp,vec2(.002+.996*clamp(t,0.,1.),.5)).rgb,opacity*.6*exp(-d*d*2.)); 
+      #include <colorspace_fragment>
+      }` })), seabed = new THREE.Group(); cloud.visible = false; cloud.frustumCulled = false; cloud.renderOrder = 3;
   const fence = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, alphaTest: 0.02 }));
   sea.visible = fence.visible = false; sea.frustumCulled = fence.frustumCulled = false; sea.renderOrder = 3;
   points.frustumCulled = surface.frustumCulled = bed.frustumCulled = false; surface.visible = bed.visible = false; points.renderOrder = 2; bed.renderOrder = 1;
-  shift.add(points, surface, bed, sea, fence); world.add(marks);
+  seabed.add(sea, cloud); shift.add(points, surface, bed, seabed, fence); world.add(marks);
   let painted = '', info = null, bedMid = 0, depths = null, look = { palette: 'magma', by: 'strength' };
 
   function label(t) {
@@ -98,13 +108,27 @@ export function makeSite(canvas, host) {
 
   const middle = () => [(info.area[0] + info.area[2]) / 2, (info.area[1] + info.area[3]) / 2];
   /** Multibeam surface, moved up or down by `lift` to sit on the same bed. */
-  function setSea(s, picture, lift) {
-    sea.geometry.dispose(); sea.geometry = new THREE.BufferGeometry(); if (!s) return;
+  function setSea(s, lift, [lo, hi] = []) {
+    for (const o of [sea, cloud]) { o.geometry.dispose(); o.geometry = new THREE.BufferGeometry(); } if (!s) { draw(); return; }
     const { nx, ny, cell, area, z } = s, [e, n] = middle(), p = new Float32Array(nx * ny * 3), uv = new Float32Array(nx * ny * 2), idx = [], ok = k => Number.isFinite(z[k]);
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const q = y * nx + x; p.set([area[0] + x * cell - e, (ok(q) ? z[q] : 0) + lift, -(area[1] + y * cell - n)], q * 3); uv.set([(x + 0.5) / nx, (y + 0.5) / ny], q * 2); if (x && y && ok(q) && ok(q - 1) && ok(q - nx) && ok(q - nx - 1)) idx.push(q, q - 1, q - nx, q - 1, q - nx - 1, q - nx); }
     sea.geometry.setAttribute('position', new THREE.BufferAttribute(p, 3)); sea.geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); sea.geometry.setIndex(idx); sea.geometry.computeVertexNormals();
+    // Points between the soundings close the gaps, and a little scatter hides the grid.
+    const k = nx * ny > 3e5 ? 1 : 2, at = [], h = []; let r = 1; const j = () => (r = r * 16807 % 2147483647) / 2147483647 - 0.5; seaU.gap.value = cell / k;
+    for (let y = 0; y < (ny - 1) * k; y++) for (let x = 0; x < (nx - 1) * k; x++) {
+      const u = x / k, v = y / k, i = Math.floor(u), l = Math.floor(v), q = l * nx + i, a = u - i, b = v - l; if (!(ok(q) && ok(q + 1) && ok(q + nx) && ok(q + nx + 1))) continue;
+      const m = (z[q] * (1 - a) + z[q + 1] * a) * (1 - b) + (z[q + nx] * (1 - a) + z[q + nx + 1] * a) * b;
+      at.push(area[0] + (u + j() / k) * cell - e, m + lift + j() * 0.03, -(area[1] + (v + j() / k) * cell - n)); h.push((m - lo) / (hi - lo));
+    }
+    cloud.geometry.setAttribute('position', new THREE.Float32BufferAttribute(at, 3)); cloud.geometry.setAttribute('h', new THREE.Float32BufferAttribute(h, 1)); draw();
+  }
+  let seaShape = 'surface', seaOn = false;
+  function seaShow() { sea.visible = seaOn && seaShape === 'surface'; cloud.visible = seaOn && seaShape === 'points'; draw(); }
+  function seaPaint(palette, picture) {
+    const p = palettes[palette === 'grey' ? 'greyOnBlack' : palette]; for (let i = 0; i < 256; i++) seaRamp.image.data.set([...colour(p, i / 255), 255], i * 4); seaRamp.needsUpdate = true;
     sea.material.map?.dispose(); sea.material.map = new THREE.CanvasTexture(picture); sea.material.map.colorSpace = THREE.SRGBColorSpace; sea.material.needsUpdate = true; draw();
   }
+  function seaStyle(o) { seaShape = o.shape; sea.material.opacity = seaU.opacity.value = o.opacity; seabed.position.y = o.nudge; seaShow(); }
   /** One survey line standing in the volume. path is [metres along, east, north]. */
   function setFence(path, picture, from, to) {
     fence.geometry.dispose(); fence.geometry = new THREE.BufferGeometry(); if (!path || path.length < 2) return;
@@ -154,8 +178,8 @@ export function makeSite(canvas, host) {
     orbit.update(); if (dirty) { dirty = false; renderer.render(scene, camera); }
   });
   return {
-    setVolume, setPoints, setBodies, setSurface, setSea, setFence, view,
-    show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; sea.visible = o.sea; fence.visible = o.fence; draw(); },
+    setVolume, setPoints, setBodies, setSurface, setSea, seaPaint, seaStyle, setFence, view,
+    show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.top} ${o.bottom}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); },
     image() { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); renderer.render(scene, camera); const u = canvas.toDataURL('image/png'); scene.background = bg; draw(); return u; },
   };

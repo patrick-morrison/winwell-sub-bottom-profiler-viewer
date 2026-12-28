@@ -6,6 +6,7 @@ export const palettes = {
   grey: [[245, 245, 245], [0, 0, 0]],
   greyOnBlack: [[20, 20, 20], [255, 255, 255]],
   magma: hex('0000041c10444f127b812581b5367ae55064fb8761fec287fcfdbf'),
+  redblue: hex('2b4fa86fa3d8e6e6e6ea8a6cb2182b'),
   viridis: hex('44015448287 83e4a89 31688e 26828e 1f9e89 35b779 6ece58 b5de2b fde725'.replace(/ /g, '')),
   rainbow: hex('3a4cc02f8fe51fc8c84fd46da9dd3bf3c930f58b2ce2412c'),
 };

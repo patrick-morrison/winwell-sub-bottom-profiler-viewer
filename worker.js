@@ -8,10 +8,18 @@ const nums = v => put(new Uint8Array(new Float64Array(v).buffer));
 const out = () => x.memory.buffer.slice(x.out_ptr(), x.out_ptr() + x.out_len());
 const go = ok => { const o = out(); if (!ok) throw new Error(text.decode(o)); return o; };
 const json = b => JSON.parse(text.decode(b));
+/** Bytes of a dropped file, or of one on the server given as { url }. Gzipped files are opened too. */
+async function bytes(file) {
+  let b;
+  if (file.url) { const r = await fetch(file.url); if (!r.ok) throw new Error('Could not download that file'); b = await r.blob(); } else b = file;
+  const h = new Uint8Array(await b.slice(0, 2).arrayBuffer());
+  if (h[0] === 0x1f && h[1] === 0x8b) return new Uint8Array(await new Response(b.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  return new Uint8Array(await b.arrayBuffer());
+}
 async function open({ id, file }) {
   if (current === id) return;
   current = null;
-  const b = new Uint8Array(await file.arrayBuffer());
+  const b = await bytes(file);
   const r = go(x.open(put(b), b.length));
   current = id;
   return r;
@@ -24,8 +32,8 @@ const does = {
     for (let i = 0; i < jobs.length; i++) { await open(jobs[i]); go(x.grid_add(nums(filters), hf)); postMessage({ progress: (i + 1) / jobs.length }); }
     return json(go(x.grid_finish(nums(filters), hf)));
   },
-  async ascii({ file }) { const b = new Uint8Array(await file.arrayBuffer()); return json(go(x.ascii(put(b), b.length))); },
-  async load({ file }) { const b = new Uint8Array(await file.arrayBuffer()); return json(go(x.load(put(b), b.length))); },
+  async ascii({ file }) { const b = await bytes(file); return json(go(x.ascii(put(b), b.length))); },
+  async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
   base: ({ level }) => go(x.base(level)),
   bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),
   surface({ level, top, bottom, speck }) { const o = go(x.surface(level, top, bottom, speck)), s = x.out_split(); return { pos: o.slice(0, s), idx: o.slice(s) }; },
@@ -35,9 +43,9 @@ const does = {
 };
 // Multibeam: X Y Z text. Heights may be given up or down; they are kept as heights, so deeper is lower.
 does.seabed = async ({ file }) => {
-  const t = await file.text(), v = [];
+  const t = text.decode(await bytes(file)), v = [];
   for (const l of t.split('\n')) { const p = l.trim().split(/[\s,;]+/); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, -Math.abs(c)); }
-  if (v.length < 30) throw new Error(`${file.name}: no X Y Z rows in metres`);
+  if (v.length < 30) throw new Error('Multibeam needs a text file with east, north and height in metres on each row');
   sea = new Float64Array(v); return { points: v.length / 3 };
 };
 /** Multibeam gridded over an area, with gaps of up to three cells filled. */

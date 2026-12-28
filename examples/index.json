@@ -1,17 +1,20 @@
-{
- "credit": "Example data: Winwell Foundation, Four Barges Project, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia.",
- "sites": [
-  {
-   "name": "Applecross barge",
-   "volume": "applecross.sbpv"
-  },
-  {
-   "name": "Bull Creek barge",
-   "volume": "bull_creek.sbpv"
-  },
-  {
-   "name": "James Matthews",
-   "volume": "james_matthews.sbpv"
-  }
- ]
-}
+[
+ {
+  "name": "Applecross barge",
+  "folder": "applecross",
+  "lines": "applecross/lines.json",
+  "volume": "applecross/volume.sbpv.gz",
+  "seabed": "applecross/multibeam.txt",
+  "depths": [
+   6,
+   9
+  ],
+  "area": [
+   391089,
+   6459623,
+   391132,
+   6459649
+  ],
+  "low": true
+ }
+]

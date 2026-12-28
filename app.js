@@ -1,5 +1,5 @@
 import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
-import { drawSection, reference, relief, ruler, strength, nice, metres } from './figure.js';
+import { drawSection, reference, relief, heights, ruler, strength, nice, metres } from './figure.js';
 import { makeSite, onBlack } from './site3d.js';
 import { palettes, colour } from './palettes.js';
 
@@ -9,12 +9,14 @@ const $ = id => document.getElementById(id), val = id => +$(id).value, all = q =
 // One worker owns the volume. A few more prepare sections ahead of time.
 function engine() {
   const w = new Worker(`worker.js${new URL(import.meta.url).search}`), waiting = new Map(); let n = 0;
-  w.onmessage = ({ data: d }) => { if (d.progress) return say(`Building 3D, ${Math.round(d.progress * 100)}%`); const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
+  w.onmessage = ({ data: d }) => { if (d.progress) return busy(`Building 3D, ${Math.round(d.progress * 100)}%`); const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
   w.onerror = e => say(`The reader stopped: ${e.message}`, true);
   return (what, args) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }); });
 }
 const ask = engine(), pool = Array.from({ length: Math.max(2, Math.min(5, (navigator.hardwareConcurrency || 4) - 2)) }, () => ({ ask: engine(), busy: false }));
 function say(t, bad) { $('status').textContent = t; $('status').classList.toggle('bad', !!bad); }
+/** The spinner over the 3D view. */
+function busy(t) { $('busy').hidden = !t; if (t) $('busy').lastElementChild.textContent = t; }
 const attempt = f => async (...a) => { try { return await f(...a); } catch (e) { console.error(e); say(e.message, true); } };
 /** Runs f now, and once more at the end if it was asked again meanwhile. */
 function latest(f) {
@@ -28,10 +30,10 @@ const slug = s => s.replace(/[^\w\-]+/g, '_');
 
 // ---- state --------------------------------------------------------------
 const lines = [];
-let now = null, frame = null, home = null, tool = 'crop', draft = null;
+let now = null, frame = null, home = null, tool = '', draft = null;
 let map = null, fit = null, crossMap = null, spans = [];
 let sea = false, seaMap = null, lift = 0;
-let volume = null, site = null, wantBuild = false;
+let volume = null, site = null, wantBuild = false, stock = null, everything = false, example = '', saved = null, sites = [];
 const siteName = () => $('site').value.trim() || 'Site';
 const filters = () => [$('f-band').checked ? 5 : 0, $('f-band').checked ? 15 : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
 const filterKey = () => JSON.stringify([filters(), val('hf')]);
@@ -45,10 +47,24 @@ function show(v) {
 const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); } else show(lines.length ? 'lines' : 'start'); });
 for (const b of all('nav button')) b.onclick = () => go(b.dataset.go);
 
+// Drag the edges between the list, map and section. The sizes are remembered.
+for (const [id, name, across] of [['grip-side', '--side', true], ['grip-map', '--map', false]]) {
+  const g = $(id), box = $('lines'), keep = v => { try { v ? localStorage.setItem(name, v) : localStorage.removeItem(name); } catch { /* storage is off */ } }; let on = false;
+  try { const v = localStorage.getItem(name); if (v) box.style.setProperty(name, v); } catch { /* storage is off */ }
+  g.onpointerdown = e => { on = true; g.classList.add('on'); g.setPointerCapture(e.pointerId); e.preventDefault(); };
+  g.onpointermove = e => { if (!on) return; const r = box.getBoundingClientRect(); box.style.setProperty(name, across ? `${Math.round(Math.max(130, Math.min(r.width * 0.5, e.clientX - r.left)))}px` : `${Math.max(10, Math.min(80, (e.clientY - r.top) / r.height * 100)).toFixed(1)}%`); };
+  g.onpointerup = g.onpointercancel = () => { if (!on) return; on = false; g.classList.remove('on'); keep(box.style.getPropertyValue(name)); };
+  g.ondblclick = () => { box.style.removeProperty(name); keep(''); };
+}
+
 // ---- files --------------------------------------------------------------
 const addFiles = attempt(async list => {
-  list = [...list];
-  const raw = list.filter(f => /\.raw$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
+  list = [...list]; const json = list.find(f => /\.json$/i.test(f.name));
+  if (json) {
+    readWorkspace(await json.text()); list = list.filter(f => f !== json);
+    if (!list.length) { const x = !lines.length && sites.find(q => q.name === saved.example); if (x) await openExample(x); else if (lines.length) await applyWorkspace(); else say('Workspace ready. Now add the raw files it goes with.'); return; }
+  }
+  const raw = list.filter(f => /\.(raw|sbpk)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
   let other = list.find(f => /\.sbpv$/i.test(f.name)), seaFile = null;
   // Four numbers a row is a sub-bottom export; three is multibeam.
   for (const f of text) {
@@ -56,35 +72,42 @@ const addFiles = attempt(async list => {
     if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) other ||= f; else seaFile ||= f; }
   }
   if (!raw.length && !other && !seaFile) throw new Error('No .raw or X Y Z text files there');
-  if (seaFile) { say('Reading the multibeam'); await ask('seabed', { file: seaFile }); sea = true; }
   if (raw.length) await addRaw(raw);
-  else if (seaFile) {
-    if (lines.length) { await gridSea(); paint(); say(seaMap ? 'Multibeam added' : 'The multibeam does not cover these lines', !seaMap); }
-    else if (!volume) say('Multibeam is ready. Now add lines from the same site.');
-    if (volume) { await seaIn3D(); cut(); if (!lines.length) say($('s-seabox').hidden ? 'The multibeam does not cover this site' : 'Multibeam added', $('s-seabox').hidden); }
-  }
+  if (seaFile) await addSea(seaFile);
   if (other) await openVolume(other, other.name.replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
 });
+async function addSea(file) {
+  say('Reading the multibeam'); await ask('seabed', { file }); sea = true;
+  if (!lines.length && !volume) return say('Multibeam is ready. Now add lines from the same site.');
+  if (lines.length) await gridSea();
+  if (volume) { await seaIn3D(); $('s-sea').checked = !$('s-seabox').hidden; cut(); }
+  const ok = seaMap || (volume && !$('s-seabox').hidden); say(ok ? 'Multibeam added' : 'That multibeam does not cover this site', !ok);
+}
+for (const id of ['seafile', 'seafile3']) $(id).onchange = attempt(async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await addSea(f); });
+function makeLine(id, name, file, m) {
+  const a = m.fixes[0], b = m.fixes.at(-1); let run = 0;
+  const path = m.fixes.map((f, k) => { if (k) run += Math.hypot(f[3] - m.fixes[k - 1][3], f[4] - m.fixes[k - 1][4]); return [run, f[3], f[4]]; });
+  return { id, file, name, run: m.time.replaceAll(':', '') || name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
+}
 async function addRaw(raw) {
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
   await Promise.all(pool.map(async w => {
     while (next < todo.length) {
       const i = next++, file = todo[i], id = first + i;
       try {
-        const m = await w.ask('add', { id, file }), a = m.fixes[0], b = m.fixes.at(-1); let run = 0;
-        const path = m.fixes.map((f, k) => { if (k) run += Math.hypot(f[3] - m.fixes[k - 1][3], f[4] - m.fixes[k - 1][4]); return [run, f[3], f[4]]; });
-        lines.push({ id, file, name: file.name, run: m.time.replaceAll(':', '') || file.name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 });
+        lines.push(makeLine(id, file.name, file, await w.ask('add', { id, file })));
       } catch (e) { bad.push(`${file.name}: ${e.message}`); }
       say(`Reading ${++done} of ${todo.length}`);
     }
   }));
   if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
-  lines.sort((a, b) => a.name.localeCompare(b.name));
   if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
-  all('nav button').forEach(b => { b.disabled = false; });
+  openLines(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
+  await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
+}
+function openLines() {
+  lines.sort((a, b) => a.name.localeCompare(b.name)); all('nav button').forEach(b => { b.disabled = false; });
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
-  say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
-  await drawMap(); await gridSea(); wantBuild = true; pump();
 }
 for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 let drags = 0;
@@ -109,7 +132,7 @@ function total() { const on = lines.filter(l => l.on); $('summary').textContent 
 function pick(l) {
   if (now) now.row?.setAttribute('aria-current', false);
   now = l; draft = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
-  setDepth(); marks(); paintNow(); pump(); detail(); paint(); showFence();
+  setDepth(); marks(); paintNow(); $('secbox').classList.toggle('waiting', !l.image); pump(); detail(); paint(); showFence();
 }
 function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, lines.indexOf(now) + by))]); }
 
@@ -121,11 +144,11 @@ function pump() {
   for (const w of pool) {
     if (w.busy) continue;
     let best = null, d = Infinity;
-    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d) { best = l; d = k; } });
+    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (everything || !l.file.url || k < 5)) { best = l; d = k; } });
     if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
     const l = best; l.asked = key; w.busy = true;
     w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: Math.min(1200, l.pings) })
-      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols: Math.min(1200, l.pings), rows: l.samples, dz: l.dz, a: 0, b: l.length }; if (l === now) { if (!home) firstDepth(l.image); paint(); showFence(); } })
+      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols: Math.min(1200, l.pings), rows: l.samples, dz: l.dz, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
       .catch(e => { if (l === now) say(e.message, true); }).finally(() => { w.busy = false; pump(); });
   }
 }
@@ -178,10 +201,12 @@ for (const e of $('filters').querySelectorAll('input,select')) {
 addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
 
 // ---- section tools ------------------------------------------------------
-for (const b of all('[data-tool]')) b.onclick = () => { tool = b.dataset.tool; for (const q of all('[data-tool]')) q.setAttribute('aria-pressed', q === b); };
+for (const b of all('[data-tool]')) b.onclick = () => setTool(tool === b.dataset.tool ? '' : b.dataset.tool);
+/** Dragging on a section does nothing until a tool is chosen. */
+function setTool(t) { tool = t; $('sec').classList.toggle('armed', !!t); for (const q of all('[data-tool]')) q.setAttribute('aria-pressed', q.dataset.tool === t); }
 function marks() { $('full').hidden = !now?.crop; $('clear').hidden = !now?.labels.length && !now?.measures.length; }
 function crop(c) { now.crop = c; setDepth(); marks(); paintNow(); paint(); detail(); }
-$('full').onclick = () => crop(null); $('sec').ondblclick = () => { if (tool === 'crop') crop(null); };
+$('full').onclick = () => crop(null); $('sec').ondblclick = () => { if (tool !== 'label' && now?.crop) crop(null); };
 $('clear').onclick = () => { now.labels = []; now.measures = []; marks(); paint(); };
 /** Where the pointer is: pixels in the box, metres along, metres deep. */
 function under(e, clamp) {
@@ -190,7 +215,7 @@ function under(e, clamp) {
   return { m: frame.m(x), d: frame.d(y), x: x / k, y: y / k };
 }
 let from = null;
-$('sec').onpointerdown = e => { const p = under(e); if (!p || e.button) return; if (tool !== 'label') { from = p; $('sec').setPointerCapture(e.pointerId); } };
+$('sec').onpointerdown = e => { const p = under(e); if (!p || e.button) return; if (tool === 'zoom' || tool === 'measure') { from = p; $('sec').setPointerCapture(e.pointerId); } };
 $('sec').onpointermove = e => {
   const p = under(e, from), t = $('tip'); t.style.display = p && !from ? 'block' : 'none'; showSpot(p); if (!p) return;
   if (from && tool === 'measure') { draft = { a: from, b: p }; paint(); return; }
@@ -223,9 +248,35 @@ $('sec').onclick = e => {
 function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${l.run}.png`); done(); }); }); }
 $('savefig').onclick = () => { if (now?.image) saveFigure(now); };
 $('saveall').onclick = attempt(async () => {
-  const on = lines.filter(l => l.on); $('saveall').disabled = true;
-  try { for (const [i, l] of on.entries()) { say(`Saving figure ${i + 1} of ${on.length}`); for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (l.image) await saveFigure(l); await new Promise(r => setTimeout(r, 150)); } say(`Saved ${on.length} figures`); } finally { $('saveall').disabled = false; }
+  const on = lines.filter(l => l.on); $('saveall').disabled = everything = true; pump();
+  try { for (const [i, l] of on.entries()) { say(`Saving figure ${i + 1} of ${on.length}`); for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (l.image) await saveFigure(l); await new Promise(r => setTimeout(r, 150)); } say(`Saved ${on.length} figures`); } finally { $('saveall').disabled = everything = false; }
 });
+
+// ---- workspace ----------------------------------------------------------
+// Everything done to a site, without the survey data itself.
+const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-stack', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea'];
+const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
+let keepLevel = null;
+$('savework').onclick = () => {
+  const w = { workspace: 1, site: siteName(), example, depths: home, current: stem(now.name), settings: Object.fromEntries(KEPT.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])), map: spans,
+    lines: Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, labels: l.labels, measures: l.measures.map(q => ({ a: spotOf(q.a), b: spotOf(q.b) })) }])) };
+  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Drop it back in to pick up where you left off.');
+};
+function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
+async function applyWorkspace() {
+  const w = saved, ok = (...v) => v.every(Number.isFinite), point = p => p && ok(p.m, p.d); saved = null; let hit = 0;
+  for (const l of lines) {
+    const q = w.lines[stem(l.name)]; if (!q) continue; hit++; l.on = q.on !== false; const c = q.crop;
+    l.crop = c && ok(c.a, c.b, c.from, c.to) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null;
+    l.labels = (q.labels || []).filter(point).map(p => ({ ...spotOf(p), text: String(p.text).slice(0, 200) })); l.measures = (q.measures || []).filter(p => point(p.a) && point(p.b)).map(p => ({ a: spotOf(p.a), b: spotOf(p.b) }));
+  }
+  if (!hit) throw new Error('That workspace belongs to other lines');
+  if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
+  for (const k of KEPT) if (w.settings && k in w.settings) { const e = $(k); if (e.type === 'checkbox') e.checked = !!w.settings[k]; else e.value = w.settings[k]; e.dispatchEvent(new Event('input', { bubbles: true })); }
+  if (!volume) keepLevel = w.settings?.['v-level'] ?? null;
+  spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
+  crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
+}
 
 // ---- map ----------------------------------------------------------------
 /** Least-squares plane from metres to degrees, so no projection library is needed at site scale. */
@@ -286,7 +337,8 @@ function paintRules(extra) {
   while (tags.length > r.length) tags.pop().remove();
   r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); });
 }
-$('m-measure').onclick = () => { if (!map) return; measuring = !measuring; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } };
+function setMeasuring(on) { measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
+$('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
 $('savemap').onclick = () => {
   if (!map) return; map.once('render', () => {
     const s = map.getCanvas(), c = document.createElement('canvas'), k = devicePixelRatio; c.width = s.width; c.height = s.height; const g = c.getContext('2d'); g.drawImage(s, 0, 0);
@@ -320,8 +372,8 @@ const mid = v => { v = v.filter(Number.isFinite).sort((a, b) => a - b); return v
 const heightAt = (s, e, n) => { const x = Math.round((e - s.area[0]) / s.cell), y = Math.round((n - s.area[1]) / s.cell); return x < 0 || y < 0 || x >= s.nx || y >= s.ny ? NaN : s.z[y * s.nx + x]; };
 async function gridSea() {
   seaMap = sea && lines.length ? await ask('seagrid', { area: area('all') }) : null; for (const l of lines) l.under = null;
-  for (const id of ['seabox', 'sealine']) $(id).hidden = !seaMap;
-  if (seaMap && fit && map?.getLayer('tracks')) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); }
+  for (const id of ['seabox', 'sealine']) $(id).hidden = !seaMap; $('addsea').hidden = !!seaMap;
+  if (seaMap && fit && map?.getLayer('tracks')) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, $('m-palette').value), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); }
   seaShown(); paint();
 }
 const seaShown = () => { if (map?.getLayer('sea')) map.setLayoutProperty('sea', 'visibility', seaMap && $('m-sea').checked ? 'visible' : 'none'); };
@@ -337,10 +389,11 @@ function profile(l) {
   const gap = mid(out.map((q, i) => { const lim = 0.4 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - 4) * s.dz - q[1]; return NaN; }));
   return l.under.p = Number.isFinite(gap) ? out.map(q => [q[0], q[1] + gap]) : null;
 }
+$('m-palette').oninput = attempt(async () => { const p = $('m-palette').value; if (volume?.sea) site.seaPaint(p, relief(volume.sea, p)); if (seaMap) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, p), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); } cutSoon(); });
 async function seaIn3D() {
-  const s = sea ? await ask('seagrid', { area: volume.info.area }) : null, box = $('s-seabox'), i = volume.info; volume.seaNote = ''; box.hidden = true; site.setSea(null); if (!s) return;
+  const s = sea ? await ask('seagrid', { area: volume.info.area }) : null, box = $('s-seabox'), i = volume.info; volume.seaNote = ''; volume.sea = null; box.hidden = true; $('addsea3').hidden = false; site.setSea(null); if (!s) return;
   const gap = []; for (let y = 0; y < i.ny; y += 3) for (let x = 0; x < i.nx; x += 3) gap.push(-volume.bed[y * i.nx + x] - heightAt(s, i.area[0] + x * i.cell, i.area[1] + y * i.cell));
-  lift = mid(gap); if (!Number.isFinite(lift)) return; box.hidden = false; site.setSea(s, relief(s), lift);
+  lift = mid(gap); if (!Number.isFinite(lift)) return; box.hidden = false; $('addsea3').hidden = true; volume.sea = s; volume.seaRange = heights(s); site.setSea(s, lift, volume.seaRange); site.seaPaint($('m-palette').value, relief(s, $('m-palette').value));
   volume.seaNote = `Multibeam moved ${lift < 0 ? 'down' : 'up'} ${Math.abs(lift).toFixed(2)} m to sit on this riverbed. The two then differ by ${Math.round(mid(gap.map(g => Math.abs(g - lift))) * 100)} cm (median).`; about();
 }
 
@@ -362,16 +415,31 @@ function area(kind) {
   }
   return box(lines.filter(l => l.on).flatMap(l => l.path.map(p => [p[1], p[2]])));
 }
-/** Builds the 3D again only if the lines, filters or area have changed. */
-const ensureVolume = latest(async () => {
-  const on = lines.filter(l => l.on); if (!on.length || !home) return;
+function volumePlan(on = lines.filter(l => l.on)) {
   // Larger voxels where the area would otherwise need too much memory.
   const a = area($('b-area').value), size = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c * (home[1] - home[0]) / 0.02, cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && size(c) < 4e7) || 10;
-  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]); if (volume?.key === key) return;
-  const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); await setVolume(info, siteName(), 'lines', key); say('');
+  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
+  return { a, spec, key };
+}
+const volumeKey = () => volumePlan().key;
+/** Builds the 3D again only if the lines, filters or area have changed. */
+const ensureVolume = latest(async () => {
+  const on = lines.filter(l => l.on); if (!on.length) return;
+  if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
+  const { a, spec, key } = volumePlan(on); if (volume?.key === key) return busy();
+  busy('Building 3D');
+  try {
+    // An example brings its 3D ready made, for its own lines at the usual settings.
+    const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5);
+    if (made) await setVolume(await ask('load', { file: stock.file }), siteName(), 'lines', key);
+    else {
+      const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); await setVolume(info, siteName(), 'lines', key);
+    }
+    say('');
+  } finally { busy(); }
 });
 for (const id of ['b-area', 'b-cell', 'b-reach']) $(id).onchange = ensureVolume;
-const openVolume = attempt(async (file, name) => { say('Opening'); const info = await ask(/\.sbpv$/i.test(file.name) ? 'load' : 'ascii', { file }); document.querySelector('[data-go=site]').disabled = false; show('site'); await setVolume(info, name, 'file'); say(''); });
+const openVolume = attempt(async (file, name) => { document.querySelector('[data-go=site]').disabled = false; show('site'); busy('Opening'); try { const info = await ask(/\.sbpv$/i.test(file.name) ? 'load' : 'ascii', { file }); await setVolume(info, name, 'file'); say(''); } finally { busy(); } });
 async function setVolume(info, name, source, key) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); site.setVolume(info, volume.bed);
@@ -379,7 +447,7 @@ async function setVolume(info, name, source, key) {
   // Send the graphics card about a million of the strongest points; it does the cutting from there.
   const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
   site.setPoints(await ask('base', { level: Math.min(low, 254) })); $('v-level').min = Math.min(0.95, low / 255);
-  if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = k / 255; }
+  if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
   await seaIn3D(); about(); showFence(); cut(); slice();
 }
 function about() {
@@ -391,6 +459,7 @@ function cut() {
   if (!volume) return; const l = limits(), n = val('v-speck');
   site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked });
   site.style({ level: (l.level - 1) / 254 - 1e-4, top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
+  site.seaStyle({ shape: $('m-shape').value, opacity: val('m-opacity'), nudge: val('m-nudge') });
   tell(l, n); refine();
 }
 /** Slower part: which bodies are specks, and the surfaces. */
@@ -400,15 +469,21 @@ const refine = latest(async () => {
   if ($('s-surface').checked) { const q = `${JSON.stringify([volume.key, volume.name, limits()])} ${val('v-speck')}`; if (volume.meshKey !== q) { const m = await ask('surface', { ...limits(), speck: 2 ** val('v-speck') }); site.setSurface(m); volume.meshKey = q; } }
 });
 const cm = v => `${Math.round(v * 100)} cm`;
+function bar(palette, shift = t => t) { const c = document.createElement('canvas'); c.width = 256; c.height = 1; const g = c.getContext('2d'); for (let i = 0; i < 256; i++) { g.fillStyle = `rgb(${colour(palette, shift(i / 255)).map(Math.round)})`; g.fillRect(i, 0, 1, 1); } return c; }
+function paintSeaKey() {
+  const p = $('m-palette').value, k = `${p} ${volume.seaRange}`; if (paintSeaKey.k === k) return; paintSeaKey.k = k;
+  const d = document.createElement('div'); d.append(...[`${volume.seaRange[0].toFixed(1)} m`, 'Multibeam', `${volume.seaRange[1].toFixed(1)} m`].map(t => Object.assign(document.createElement('span'), { textContent: t }))); $('seakey').replaceChildren(bar(palettes[p === 'grey' ? 'greyOnBlack' : p]), d);
+}
 function tell(l, n) {
-  for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`]]) $(id).nextElementSibling.textContent = t;
+  for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`], ['m-opacity', `${Math.round(val('m-opacity') * 100)}%`], ['m-nudge', cm(val('m-nudge'))]]) $(id).nextElementSibling.textContent = t;
+  const seen = !$('s-seabox').hidden, on = seen && $('s-sea').checked; $('m-quick').hidden = !on; $('m-more').hidden = !seen; $('seakey').hidden = !on; if (on) paintSeaKey();
   const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, run ${now.run}` : volume.name;
   const k = `${p} ${depth} ${depth ? `${l.top} ${l.bottom}` : ''}`; if (tell.k === k) return; tell.k = k;
-  const c = document.createElement('canvas'); c.width = 256; c.height = 1; const g = c.getContext('2d'), q = palettes[p === 'grey' ? 'greyOnBlack' : p]; for (let i = 0; i < 256; i++) { g.fillStyle = `rgb(${colour(q, onBlack(i / 255)).map(Math.round)})`; g.fillRect(i, 0, 1, 1); }
+  const c = bar(palettes[p === 'grey' ? 'greyOnBlack' : p], onBlack);
   const d = document.createElement('div'); d.innerHTML = depth ? `<span>${cm(l.top)}</span><span>below bed</span><span>${cm(l.bottom)}</span>` : '<span>Weaker</span><span>Stronger</span>'; $('key').replaceChildren(c, d);
 }
 const cutSoon = frameOnce(cut);
-for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 's-points', 's-surface', 's-bed', 's-sea']) $(id).addEventListener('input', cutSoon);
+for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-sea']) $(id).addEventListener('input', cutSoon);
 $('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
 /** The current line as a curtain in the 3D. */
 const showFence = frameOnce(() => {
@@ -422,7 +497,7 @@ $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob(
 // ---- keys ---------------------------------------------------------------
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
-  if (e.key === 'Escape' && now?.crop && view() === 'lines' && !e.target.matches('input')) crop(null);
+  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (tool) setTool(''); else if (now?.crop) crop(null); }
   if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
   const by = /Down|Right/.test(e.key) ? 1 : -1;
   if (view() === 'lines') { e.preventDefault(); step(by); }
@@ -436,18 +511,18 @@ addEventListener('keydown', e => {
 addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], input[type=checkbox]')) e.target.blur(); });
 
 // ---- examples -----------------------------------------------------------
-const get = async p => { const r = await fetch(`examples/${p}`); if (!r.ok) throw new Error('That example is not here'); return new File([await r.blob()], p.split('/').pop()); };
-fetch('examples/index.json').then(r => r.json()).then(({ credit, sites }) => {
-  if (credit) { $('credit').textContent = credit; $('credit').hidden = false; }
-  $('examples').append(...sites.map(x => {
-    const b = document.createElement('button'); b.textContent = x.name;
-    b.onclick = attempt(async () => {
-      b.disabled = true; say(`Opening ${x.name}`);
-      try {
-        const files = x.seabed ? [await get(x.seabed)] : []; let raw = null; if (x.lines) try { raw = await Promise.all(x.lines.map(f => get(`${x.folder}/${f}`))); } catch { raw = null; }
-        if (raw) { $('site').value = x.name; await addFiles([...files, ...raw]); }
-        else { if (files[0]) { await ask('seabed', { file: files[0] }); sea = true; } await openVolume(await get(x.volume), x.name); }
-      } finally { b.disabled = false; }
-    }); return b;
-  }));
+const there = p => ({ url: new URL(`examples/${p}`, location.href).href });
+/** Opens straight away from small files. Each line's own data arrives when it is needed. */
+const openExample = attempt(async x => {
+  say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url); if (!r.ok) throw new Error('Could not download the example');
+  const list = await r.json(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
+  lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
+  openLines(); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area };
+  const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
+  await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
+});
+fetch('examples/index.json').then(r => r.json()).then(list => {
+  sites = list;
+  $('credit').hidden = false;
+  $('examples').append(...sites.map(x => { const b = document.createElement('button'); b.textContent = x.name; b.onclick = async () => { b.disabled = true; await openExample(x); b.disabled = false; }; return b; }));
 }).catch(() => { document.querySelector('.or').hidden = true; });

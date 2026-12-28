@@ -1,6 +1,6 @@
 mod grid;
 mod section;
-use sbp_raw::{filter, raw};
+use sbp_raw::{filter, pack, raw};
 use std::{fs, io::Write, path::{Path, PathBuf}, thread};
 
 const HELP: &str = "sbp-raw: Innomar .raw sub-bottom files to tables, points and volumes
@@ -16,7 +16,11 @@ const HELP: &str = "sbp-raw: Innomar .raw sub-bottom files to tables, points and
         --to 6          deepest level kept, m
         --box E0,N0,E1,N1   limit the area
         --hf            use the high-frequency channel
-     writes <name>.sbpv (web app) and <name>.ply (Blender)";
+     writes <name>.sbpv (web app) and <name>.ply (Blender)
+
+  sbp-raw pack   <files or folders> -o <folder> [--both]   lossless, much smaller .sbpk files
+                                                    low channel only unless --both is given
+  sbp-raw unpack <files or folders> -o <folder>     back to .raw";
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +29,7 @@ fn main() {
         Some("ascii") if a.len() >= 3 => ascii(Path::new(&a[1]), Path::new(&a[2]), &a[3..]),
         Some("section") if a.len() >= 3 => section::run(Path::new(&a[1]), Path::new(&a[2]), &a[3..]),
         Some("grid") => grid::run(&a[1..]),
+        Some(c @ ("pack" | "unpack")) => packing(c == "pack", &a[1..]),
         _ => { println!("{HELP}\n\n{}", filter::HELP); Ok(()) }
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
@@ -39,7 +44,7 @@ pub fn find(args: &[String]) -> Res<Vec<PathBuf>> {
         if p.is_dir() {
             for e in fs::read_dir(&p)? {
                 let q = e?.path();
-                if q.extension().map_or(false, |x| x.eq_ignore_ascii_case("raw")) { v.push(q); }
+                if q.extension().map_or(false, |x| x.eq_ignore_ascii_case("raw") || x.eq_ignore_ascii_case("sbpk")) { v.push(q); }
             }
         } else { v.push(p); }
     }
@@ -60,6 +65,37 @@ pub fn read_all(paths: &[PathBuf]) -> Vec<raw::RawFile> {
     });
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+fn packing(to: bool, args: &[String]) -> Res<()> {
+    let (mut names, mut dir, mut both, mut it) = (vec![], None, false, args.iter());
+    while let Some(a) = it.next() { match a.as_str() { "-o" => dir = it.next().map(PathBuf::from), "--both" => both = true, _ => names.push(a.clone()) } }
+    let dir = dir.ok_or("say where to write with -o <folder>")?;
+    fs::create_dir_all(&dir)?;
+    let mut files = find(&names)?;
+    files.retain(|p| p.extension().map_or(false, |x| x.eq_ignore_ascii_case(if to { "raw" } else { "sbpk" })));
+    let n = thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let one = |p: &PathBuf| -> Result<(usize, usize), String> {
+        let e = |m: &dyn std::fmt::Display| format!("{}: {m}", p.display());
+        let b = fs::read(p).map_err(|x| e(&x))?;
+        let o = if to { pack::pack(&b, both) } else { pack::unpack(&b) }.map_err(|x| e(&x))?;
+        if to {
+            // Never write a file that does not come back the same.
+            let (a, q) = (raw::parse("", &b).map_err(|x| e(&x))?, raw::parse("", &o).map_err(|x| e(&x))?);
+            if a.pings.len() != q.pings.len() || a.pings.iter().zip(&q.pings).any(|(a, q)| a.lf != q.lf || (both && a.hf != q.hf)) { return Err(e(&"did not come back the same")); }
+        }
+        let to = dir.join(p.file_name().unwrap()).with_extension(if to { "sbpk" } else { "raw" });
+        fs::write(&to, &o).map_err(|x| e(&x))?;
+        Ok((b.len(), o.len()))
+    };
+    let done: Vec<_> = thread::scope(|s| {
+        let hs: Vec<_> = (0..n).map(|k| { let (files, one) = (&files, &one); s.spawn(move || files.iter().skip(k).step_by(n).map(one).collect::<Vec<_>>()) }).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let (mut a, mut b, mut bad) = (0, 0, 0);
+    for d in done { match d { Ok((x, y)) => { a += x; b += y; } Err(e) => { bad += 1; eprintln!("failed: {e}"); } } }
+    println!("{} files, {:.1} MB to {:.1} MB", files.len() - bad, a as f64 / 1e6, b as f64 / 1e6);
+    if bad > 0 { Err(format!("{bad} files failed").into()) } else { Ok(()) }
 }
 
 fn info(args: &[String]) -> Res<()> {
