@@ -65,3 +65,7 @@ It also works from the command line:
 ```bash
 cd engine && cargo run --release -- info path/to/files
 ```
+
+## Licence
+
+The code is under the [MIT licence](LICENSE). The example data in `examples/` are not covered by it and stay with their owners. The libraries in `vendor/` keep their own licences.
