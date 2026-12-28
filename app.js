@@ -512,10 +512,12 @@ addEventListener('keydown', e => {
 addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], input[type=checkbox]')) e.target.blur(); });
 
 // ---- examples -----------------------------------------------------------
+// The same version stamp as the code, so a browser never pairs new code with an old list.
+const stamp = new URL(import.meta.url).search;
 const there = p => ({ url: new URL(`examples/${p}`, location.href).href });
 /** Opens straight away from small files. Each line's own data arrives when it is needed. */
 const openExample = attempt(async x => {
-  say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url); if (!r.ok) throw new Error('Could not download the example');
+  say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url + stamp); if (!r.ok) throw new Error('Could not download the example');
   const list = await r.json(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
   openLines(x.start); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area, view: x.view };
@@ -523,7 +525,7 @@ const openExample = attempt(async x => {
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
 });
-fetch('examples/index.json').then(r => r.json()).then(list => {
+fetch(`examples/index.json${stamp}`).then(r => r.json()).then(list => {
   sites = list;
   $('credit').hidden = false;
   $('examples').append(...sites.map(x => { const b = document.createElement('button'); b.textContent = x.name; b.onclick = async () => { b.disabled = true; await openExample(x); b.disabled = false; }; return b; }));
