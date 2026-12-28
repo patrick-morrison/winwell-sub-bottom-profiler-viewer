@@ -87,7 +87,7 @@ fn filters(v: &[f64]) -> Filters {
 #[no_mangle] pub unsafe extern "C" fn grid_begin(p: *mut u8) -> u32 {
     let v = nums(p, 9);
     run(|s| {
-        s.vol = None; s.build = None;
+        s.vol = None; s.at.clear(); s.build = None;
         s.build = Some(Builder::new(Spec { cell: v[0], dz: v[1], reach: v[2], from: v[3], to: v[4], area: [v[5], v[6], v[7], v[8]] })?);
         Ok(vec![])
     })
@@ -115,7 +115,7 @@ fn filters(v: &[f64]) -> Filters {
 #[no_mangle] pub unsafe extern "C" fn ascii(p: *mut u8, n: usize) -> u32 {
     let b = take(p, n);
     run(|s| {
-        s.vol = None;
+        s.vol = None; s.at.clear();
         let (pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
         drop(b);
         let r = |q: usize| pts.iter().fold((f64::MAX, f64::MIN), |m, p| (m.0.min(p[q]), m.1.max(p[q])));
@@ -135,7 +135,7 @@ fn filters(v: &[f64]) -> Filters {
 }
 #[no_mangle] pub unsafe extern "C" fn load(p: *mut u8, n: usize) -> u32 {
     let b = take(p, n);
-    run(|s| { s.vol = None; let v = Volume::load(&b)?; let j = v.info.clone().into_bytes(); s.vol = Some(v); Ok(j) })
+    run(|s| { s.vol = None; s.at.clear(); let v = Volume::load(&b)?; let j = v.info.clone().into_bytes(); s.vol = Some(v); Ok(j) })
 }
 #[no_mangle] pub extern "C" fn save() -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.save())) }
 #[no_mangle] pub extern "C" fn base(level: u32) -> u32 {

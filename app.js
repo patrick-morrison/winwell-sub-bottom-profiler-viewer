@@ -447,7 +447,7 @@ async function setVolume(info, name, source, key) {
   $('rebuild').hidden = $('s-fencebox').hidden = $('linekeys').hidden = !own; if (!own) $('s-fence').checked = false;
   // Send the graphics card about a million of the strongest points; it does the cutting from there.
   const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
-  site.setPoints(await ask('base', { level: Math.min(low, 254) })); $('v-level').min = Math.min(0.95, low / 255);
+  site.setPoints(await ask('base', { level: Math.min(low, 254) })); refined = ''; $('v-level').min = Math.min(0.95, low / 255);
   if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
   await seaIn3D(); about(); showFence(); cut(); slice();
 }
@@ -466,7 +466,7 @@ function cut() {
 /** Slower part: which bodies are specks, and the surfaces. */
 let refined = '';
 const refine = latest(async () => {
-  const l = limits(), k = JSON.stringify([volume.key, volume.name, l]); if (refined !== k) { site.setBodies(await ask('bodies', l)); refined = k; }
+  const l = limits(), k = JSON.stringify([volume.key, volume.name, l]); if (refined !== k) refined = site.setBodies(await ask('bodies', l)) ? k : '';
   if ($('s-surface').checked) { const q = `${JSON.stringify([volume.key, volume.name, limits()])} ${val('v-speck')}`; if (volume.meshKey !== q) { const m = await ask('surface', { ...limits(), speck: 2 ** val('v-speck') }); site.setSurface(m); volume.meshKey = q; } }
 });
 const cm = v => `${Math.round(v * 100)} cm`;

@@ -93,7 +93,8 @@ export function makeSite(canvas, host) {
     points.geometry.dispose(); points.geometry = new THREE.BufferGeometry(); points.geometry.setAttribute('position', new THREE.BufferAttribute(p, 3)); points.geometry.setAttribute('v', new THREE.BufferAttribute(v, 2));
     points.geometry.setAttribute('body', new THREE.BufferAttribute(new Uint8Array(n), 1)); draw(); return n;
   }
-  function setBodies(buf) { points.geometry.setAttribute('body', new THREE.BufferAttribute(new Uint8Array(buf), 1)); draw(); }
+  /** False if these belong to points that have since been replaced. */
+  function setBodies(buf) { if (buf.byteLength !== points.geometry.getAttribute('position')?.count) return false; points.geometry.setAttribute('body', new THREE.BufferAttribute(new Uint8Array(buf), 1)); draw(); return true; }
   function setSurface({ pos, idx }) {
     const f = new Float32Array(pos), n = f.length / 4, p = new Float32Array(n * 3); depths = new Float32Array(n);
     for (let i = 0; i < n; i++) { p[i * 3] = f[i * 4]; p[i * 3 + 1] = f[i * 4 + 1]; p[i * 3 + 2] = f[i * 4 + 2]; depths[i] = f[i * 4 + 3]; }
