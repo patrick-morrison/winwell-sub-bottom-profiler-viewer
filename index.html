@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=fd35867f">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=fd35867f","./site3d.js":"./site3d.js?v=fd35867f","./palettes.js":"./palettes.js?v=fd35867f"}}</script>
-<script type="module" src="app.js?v=fd35867f"></script>
+<link rel="stylesheet" href="style.css?v=6370c354">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","./figure.js":"./figure.js?v=6370c354","./site3d.js":"./site3d.js?v=6370c354","./palettes.js":"./palettes.js?v=6370c354"}}</script>
+<script type="module" src="app.js?v=6370c354"></script>
 </head>
 <body data-view="start">
 <header>
@@ -52,7 +52,7 @@
   </section>
   <section id="secwrap">
     <div class="tools">
-      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label">Label</button></div>
+      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
       <label>Strength <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
       <details id="filters"><summary class="button">Adjust</summary><div class="pop">
@@ -113,6 +113,10 @@
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
   <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
 </main>
+<div id="menu" role="dialog" aria-label="At this point" hidden>
+  <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">
+  <button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copy" title="Copies east, north and depth">Copy coordinates<small id="m-where"></small></button>
+</div>
 <div id="drop">Drop to add</div>
 </body>
 </html>

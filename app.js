@@ -215,9 +215,17 @@ function under(e, clamp) {
   return { m: frame.m(x), d: frame.d(y), x: x / k, y: y / k };
 }
 let from = null;
-$('sec').onpointerdown = e => { const p = under(e); if (!p || e.button) return; if (tool === 'zoom' || tool === 'measure') { from = p; $('sec').setPointerCapture(e.pointerId); } };
+/** A measurement started from the menu: it follows the pointer until the next click. */
+let anchor = null;
+function hang(p) { anchor = p && { l: now, p }; draft = null; $('sec').classList.toggle('armed', !!p || !!tool); paint(); }
+$('sec').onpointerdown = e => {
+  const p = under(e); if (!p || e.button || e.ctrlKey) return;
+  if (anchor) { const a = anchor; hang(null); if (a.l === now) { now.measures.push({ a: a.p, b: p }); marks(); } return; }
+  if (tool === 'zoom' || tool === 'measure') { from = p; $('sec').setPointerCapture(e.pointerId); }
+};
 $('sec').onpointermove = e => {
   const p = under(e, from), t = $('tip'); t.style.display = p && !from ? 'block' : 'none'; showSpot(p); if (!p) return;
+  if (anchor) { if (anchor.l !== now) return hang(null); draft = { a: anchor.p, b: p }; t.style.display = 'none'; paint(); return; }
   if (from && tool === 'measure') { draft = { a: from, b: p }; paint(); return; }
   if (from) { const b = $('box').style; b.display = 'block'; b.left = `${Math.min(from.x, p.x)}px`; b.top = `${Math.min(from.y, p.y)}px`; b.width = `${Math.abs(p.x - from.x)}px`; b.height = `${Math.abs(p.y - from.y)}px`; return; }
   t.textContent = `${p.m.toFixed(1)} m along, ${p.d.toFixed(2)} m deep`; t.style.left = `${Math.min(p.x + 14, $('sec').clientWidth - 170)}px`; t.style.top = `${Math.min(p.y + 14, $('sec').clientHeight - 26)}px`;
@@ -245,6 +253,28 @@ $('sec').onclick = e => {
   let done = false; const end = keep => { if (done) return; done = true; if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
   i.onkeydown = k => { if (k.key === 'Enter') end(true); if (k.key === 'Escape') end(false); }; i.onblur = () => end(true);
 };
+
+// Right-click on a section: type a label straight away, or pick one of the others.
+let shut = null;
+$('sec').oncontextmenu = e => {
+  const p = under(e); if (!p) return; e.preventDefault(); shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
+  const l = now, menu = $('menu'), text = $('m-text'), [east, north] = place(l, p.m);
+  text.value = ''; $('m-where').textContent = `${east.toFixed(1)} E, ${north.toFixed(1)} N`; menu.hidden = false;
+  menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; text.focus();
+  shut = keep => { shut = null; menu.hidden = true; if (keep && text.value.trim()) { l.labels.push({ m: p.m, d: p.d, text: text.value.trim() }); marks(); paint(); } };
+  menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (k.key === 'Enter' && k.target === text) shut?.(true); };
+  $('m-ruler').onclick = () => { shut?.(true); hang(p); };
+  $('m-zoom').onclick = () => {
+    shut?.(true); const r = range(), w = Math.max(0.5, (r.b - r.a) / 3), h = Math.max(0.2, (r.to - r.from) / 3), a = Math.max(0, Math.min(l.length - w, p.m - w / 2)), d = Math.max(r.from, Math.min(r.to - h, p.d - h / 2)); crop({ a, b: a + w, from: d, to: d + h });
+  };
+  $('m-copy').onclick = attempt(async () => { shut?.(true); const t = `${east.toFixed(2)}, ${north.toFixed(2)}, ${p.d.toFixed(2)}`; await navigator.clipboard.writeText(t); say(`Copied ${t}`); setTimeout(() => { if ($('status').textContent === `Copied ${t}`) say(''); }, 3000); });
+};
+addEventListener('pointerdown', e => { if (shut && !$('menu').contains(e.target)) shut(true); }, true); addEventListener('resize', () => shut?.(true)); addEventListener('blur', () => shut?.(true));
+/** East and north, `m` metres along a line. */
+function place(l, m) {
+  const p = l.path, s = m * p.at(-1)[0] / l.length; let i = 1; while (i < p.length - 1 && p[i][0] < s) i++;
+  const [a, b] = [p[i - 1], p[i]], t = b[0] > a[0] ? Math.max(0, Math.min(1, (s - a[0]) / (b[0] - a[0]))) : 0; return [a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])];
+}
 function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${l.run}.png`); done(); }); }); }
 $('savefig').onclick = () => { if (now?.image) saveFigure(now); };
 $('saveall').onclick = attempt(async () => {
@@ -498,7 +528,7 @@ $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob(
 // ---- keys ---------------------------------------------------------------
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
-  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (tool) setTool(''); else if (now?.crop) crop(null); }
+  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (anchor) hang(null); else if (tool) setTool(''); else if (now?.crop) crop(null); }
   if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
   const by = /Down|Right/.test(e.key) ? 1 : -1;
   if (view() === 'lines') { e.preventDefault(); step(by); }
