@@ -22,6 +22,10 @@ pub struct Spec {
 }
 /// The share used unless another is asked for.
 pub const PICK: f64 = 0.4;
+/// Depths below the bed the viewer can show, m, the same as the ends of its From and To sliders.
+const SHOWN: (f64, f64) = (-0.5, 4.0);
+/// Anything deeper than this below the bed counts as buried, m.
+const BURIED: f64 = 0.15;
 
 pub struct Builder {
     spec: Spec, nx: usize, ny: usize, nz: usize,
@@ -307,14 +311,19 @@ impl Volume {
         o
     }
 
-    /// Every voxel at or above a level, wherever it lies, with its index for `bodies`.
-    pub fn base(&self, level: u8) -> (Vec<f32>, Vec<u32>) {
+    /// Every voxel that can be shown at or above a level, with its index for `bodies`.
+    /// What is buried has a level of its own: the bed is far stronger and would crowd it out.
+    pub fn base(&self, level: u8, buried: u8) -> (Vec<f32>, Vec<u32>) {
         let nz = self.nz;
+        let at_depth = |d: f64| (d / self.spec.dz).round() as i64;
+        let (first, below, last) = (at_depth(SHOWN.0), at_depth(BURIED), at_depth(SHOWN.1));
         let (mut o, mut at) = (vec![], vec![]);
         for (i, v) in self.vox.iter().enumerate() {
-            if *v < level.max(1) { continue; }
+            if *v < level.min(buried).max(1) { continue; }
             let (z, q) = (i % nz, self.cols[i / nz] as usize);
             if self.bed[q] == NO_BED { continue; }
+            let d = z as i64 - self.bed[q] as i64;
+            if d < first || d >= last || *v < if d < below { level } else { buried } { continue; }
             o.extend(self.place((q % self.nx) as f32, (q / self.nx) as f32, z as f32));
             o.extend([(*v - 1) as f32 / 254.0, (z as f32 - self.bed[q] as f32) * self.spec.dz as f32]);
             at.push(i as u32);
@@ -559,11 +568,21 @@ mod tests {
     #[test]
     fn bodies_agree_with_specks() {
         let (v, c) = (scene(), Cut { level: 130, ..C });
-        let (p, at) = v.base(100);
+        let (p, at) = v.base(100, 100);
         assert_eq!(p.len(), at.len() * 5);
         let b = v.bodies(c, &at);
         assert_eq!(b.iter().filter(|k| **k > 0).count() * 5, v.points(c).len());
         assert_eq!(b.iter().filter(|k| **k > 6).count() * 5, v.points(Cut { speck: 64, ..c }).len());
+    }
+
+    #[test]
+    fn buried_points_have_their_own_level() {
+        let v = scene();
+        let depths = |a, b| v.base(a, b).0.chunks_exact(5).map(|p| p[4]).collect::<Vec<_>>();
+        let (all, none) = (depths(100, 100), depths(100, 254));
+        assert!(all.iter().any(|d| *d < 0.14) && all.iter().any(|d| *d > 0.16));
+        assert!(none.iter().all(|d| *d < 0.16) && none.len() == all.iter().filter(|d| **d < 0.14).count());
+        assert_eq!(depths(254, 100).iter().filter(|d| **d > 0.14).count(), all.len() - none.len());
     }
 
     #[test]

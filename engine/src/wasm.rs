@@ -175,8 +175,8 @@ fn filters(v: &[f64]) -> Filters {
     run(|s| { s.vol = None; s.at.clear(); let v = Volume::load(&b)?; let j = v.info.clone().into_bytes(); s.vol = Some(v); Ok(j) })
 }
 #[no_mangle] pub extern "C" fn save() -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.save())) }
-#[no_mangle] pub extern "C" fn base(level: u32) -> u32 {
-    run(|s| { let (p, at) = s.vol.as_ref().ok_or("no volume yet")?.base(level as u8); s.at = at; Ok(bytes(&p, f32::to_le_bytes)) })
+#[no_mangle] pub extern "C" fn base(level: u32, buried: u32) -> u32 {
+    run(|s| { let (p, at) = s.vol.as_ref().ok_or("no volume yet")?.base(level as u8, buried as u8); s.at = at; Ok(bytes(&p, f32::to_le_bytes)) })
 }
 #[no_mangle] pub extern "C" fn bodies(level: u32, top: f64, bottom: f64) -> u32 {
     run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.bodies(Cut { level: level as u8, top, bottom, speck: 0 }, &s.at)))

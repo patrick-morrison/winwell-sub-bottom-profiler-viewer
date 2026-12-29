@@ -103,7 +103,7 @@ function makeLine(id, name, file, m) {
   const head = name.match(/_(T\d+)\.\w+$/)?.[1]; // one of several transducers side by side
   // Corrected eastings and northings are better than the longitude and latitude stored beside them.
   if (m.corrected && a) { const to = utm(Math.floor((a[1] + 180) / 6) + 1, a[2] < 0); m.fixes = m.fixes.map(f => [f[0], ...to(f[3], f[4]), f[3], f[4]]); }
-  return { id, file, name, zero: 4, start: 0, run: m.time ? [m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
+  return { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
 }
 async function addRaw(raw) {
   if (!lines.length || isCut()) await tune(saved?.import);
@@ -123,8 +123,13 @@ async function addRaw(raw) {
   openLines(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
   await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
 }
+/** Runs that began at the same time on different days get the day as well. */
+function sayDay() {
+  const same = {}; for (const l of lines) (same[l.run] ||= []).push(l);
+  for (const s of Object.values(same)) if (s.length > 1) for (const l of s) { const d = l.name.match(/(\d{4})(\d\d)(\d\d)_\d{6}/); if (d) l.run = `${+d[3]} ${new Date(+d[1], d[2] - 1).toLocaleString('en-AU', { month: 'short' })} ${l.run}`; }
+}
 function openLines(start) {
-  if (!isCut()) lines.sort((a, b) => a.name.localeCompare(b.name)); all('nav button').forEach(b => { b.disabled = false; });
+  if (!isCut()) { lines.sort((a, b) => a.name.localeCompare(b.name)); sayDay(); } all('nav button').forEach(b => { b.disabled = false; });
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
 for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
@@ -580,9 +585,11 @@ async function setVolume(info, name, source, key, again) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('rebuild').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
-  // Send the graphics card about a million of the strongest points; it does the cutting from there.
-  const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
-  site.setPoints(await ask('base', { level: Math.min(low, 254) })); refined = ''; $('v-level').min = Math.min(0.95, low / 255);
+  // Send the graphics card the strongest points; it does the cutting from there. The bed is the strongest
+  // thing at any site, so what lies under it has an allowance of its own.
+  const strongest = async (top, bottom, most) => { const h = new Uint32Array(await ask('histogram', { top, bottom })); let low = 255, n = 0; while (low > 1 && n + h[low] < most) n += h[low--]; return Math.min(low + 1, 254); };
+  const low = await strongest(0.15, 4, 1.2e6);
+  site.setPoints(await ask('base', { level: await strongest(-0.5, 0.15, 4e5), buried: low })); refined = ''; $('v-level').min = Math.min(0.95, low / 255);
   if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
   await seaIn3D(); about(); showFence(); cut(); slice();
 }

@@ -35,7 +35,7 @@ const does = {
   tune({ sound }) { current = null; x.tune(sound); },
   async ascii({ files, unit, cell, pick }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0, unit)); } return json(go(x.ascii_finish(cell, pick))); },
   async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
-  base: ({ level }) => go(x.base(level)),
+  base: ({ level, buried }) => go(x.base(level, buried)),
   bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),
   surface({ level, top, bottom, speck }) { const o = go(x.surface(level, top, bottom, speck)), s = x.out_split(); return { pos: o.slice(0, s), idx: o.slice(s) }; },
   bed: () => go(x.bed()), save: () => go(x.save()),
