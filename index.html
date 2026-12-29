@@ -2,22 +2,26 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Winwell sub-bottom profiling viewer</title>
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=e31d5603">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=e31d5603","./figure.js":"./figure.js?v=e31d5603","./site3d.js":"./site3d.js?v=e31d5603","./cuts.js":"./cuts.js?v=e31d5603","./methods.js":"./methods.js?v=e31d5603","./save.js":"./save.js?v=e31d5603","./labels.js":"./labels.js?v=e31d5603","./photo.js":"./photo.js?v=e31d5603","./palettes.js":"./palettes.js?v=e31d5603"}}</script>
-<link rel="modulepreload" href="figure.js?v=e31d5603">
-<link rel="modulepreload" href="palettes.js?v=e31d5603">
-<link rel="modulepreload" href="cuts.js?v=e31d5603">
-<link rel="modulepreload" href="methods.js?v=e31d5603">
-<link rel="modulepreload" href="save.js?v=e31d5603">
-<link rel="modulepreload" href="labels.js?v=e31d5603">
-<link rel="modulepreload" href="photo.js?v=e31d5603">
-<script type="module" src="app.js?v=e31d5603"></script>
+<link rel="stylesheet" href="style.css?v=fb865892">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fb865892","./figure.js":"./figure.js?v=fb865892","./site3d.js":"./site3d.js?v=fb865892","./cuts.js":"./cuts.js?v=fb865892","./methods.js":"./methods.js?v=fb865892","./save.js":"./save.js?v=fb865892","./labels.js":"./labels.js?v=fb865892","./photo.js":"./photo.js?v=fb865892","./phone.js":"./phone.js?v=fb865892","./palettes.js":"./palettes.js?v=fb865892"}}</script>
+<link rel="modulepreload" href="figure.js?v=fb865892">
+<link rel="modulepreload" href="palettes.js?v=fb865892">
+<link rel="modulepreload" href="cuts.js?v=fb865892">
+<link rel="modulepreload" href="methods.js?v=fb865892">
+<link rel="modulepreload" href="save.js?v=fb865892">
+<link rel="modulepreload" href="labels.js?v=fb865892">
+<link rel="modulepreload" href="photo.js?v=fb865892">
+<link rel="modulepreload" href="phone.js?v=fb865892">
+<script type="module" src="app.js?v=fb865892"></script>
 <script>
+// Phones, either way up, get their own layout.
+window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
+{ const m = matchMedia(PHONE), set = () => document.documentElement.classList.toggle('phone', m.matches); m.addEventListener('change', set); set(); }
 // Shows the viewer as soon as an example is pressed, even while the rest of the page is still downloading.
 function opening(b) { const d = document, s = d.body.dataset; s.view = 'lines'; d.body.classList.add('opening'); d.getElementById('site').value = b.textContent; d.getElementById('status').textContent = `Opening ${b.textContent}`; for (const id of ['mapwrap', 'secbox']) d.getElementById(id).classList.add('waiting'); }
 // If the page's own code does not arrive, it says so and goes back to the start.
@@ -32,16 +36,16 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <div>
     <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Every step from the files to the picture, and its settings">Processing<span id="how-way"></span></button>
     <button class="button" id="save-open" title="Make a figure of the map, a section or the 3D view">Figure</button>
-    <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add files</label>
+    <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add<span class="wide"> files</span></label>
   </div>
 </header>
 
 <main id="start">
   <h1>Winwell sub-bottom profiling viewer</h1>
-  <p class="lead">Drop in Innomar .raw or .txt files.</p>
+  <p class="lead"><span class="wide">Drop in</span><span class="thin">Open</span> Innomar .raw or .txt files.</p>
   <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
-  <p>Got multibeam? Drop it in too, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
-  <p>Files stay on your computer.</p>
+  <p>Got multibeam? <span class="wide">Drop it in too</span><span class="thin">Choose it too</span>, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
+  <p>Files stay on your <span class="wide">computer</span><span class="thin">phone</span>.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
   <p class="or">or see an example</p>
   <div id="examples"><button autocomplete="off" onclick="this.disabled=true;opening(this)">Applecross barge</button></div>
@@ -53,7 +57,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <input id="site" aria-label="Site name" value="Site name" spellcheck="false">
     <div id="summary"></div>
     <ul id="list"></ul>
-    <div class="side" id="labels" hidden><ul></ul><p>Right-click a section to add a label or measure. What you keep is listed here.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
+    <div class="side" id="labels" hidden><ul></ul><p><span class="wide">Right-click</span><span class="thin">Hold a finger on</span> a section to add a label or measure. What you keep is listed here.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
     <div class="side" id="figures" hidden><ul></ul><p>Figures you save are listed here, ready to open and change.</p><button id="newfigure">New figure</button></div>
     <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
     <button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
@@ -127,6 +131,8 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
   <div id="legend"><b id="volname"></b><div id="key" title="Drag the ends to spread the colours. Double-click to reset."><canvas id="ramp" width="256" height="34"></canvas><input id="c-low" type="range" min="0" max="1" step="0.005" aria-label="Palette starts at"><input id="c-high" type="range" min="0" max="1" step="0.005" aria-label="Palette ends at"></div><div id="ends"><span></span><span></span><span></span></div><input type="hidden" id="v-c0"><input type="hidden" id="v-c1"><input type="hidden" id="v-d0"><input type="hidden" id="v-d1"><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span><small id="g-credit" hidden>Imagery: Esri, Maxar, Earthstar Geographics</small></div>
 </main>
+<div id="shade"></div>
+<div id="linebar" role="group" aria-label="Lines"><button id="l-prev" aria-label="Previous line">‹</button><button id="l-open" aria-expanded="false" title="Lines, labels and figures"><b></b><span></span></button><button id="l-next" aria-label="Next line">›</button></div>
 <section id="how" aria-label="Processing" hidden>
   <div class="row"><h2>Processing</h2><button id="how-close" aria-label="Close processing">×</button></div>
   <form>

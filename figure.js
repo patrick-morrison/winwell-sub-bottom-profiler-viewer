@@ -19,10 +19,10 @@ export function reference(s, from, to) {
 
 /** s: image {img, cols, rows, dz, skip, gaps, a, b} covering a to b metres, with zero depth `skip` rows down. With `gaps`, 0 means no data. o.even uses one scale along and down. o.fixed keeps the report's 15 colours at the strengths they had there. o: what to show, o.a to o.b metres and o.from to o.to deep. o.show turns off the compass ends, scale bar or depth lines. */
 /** Where the text of a measurement goes, as x, y, width and height. */
-function rulerBox(g, k, a, b, text, by = [0, 0], [l, r] = [0, g.canvas.width]) {
+function rulerBox(g, k, a, b, text, by = [0, 0], [l, r, low = Infinity] = [0, g.canvas.width]) {
   const was = g.font; g.font = `600 ${12 * k}px system-ui, sans-serif`; const w = g.measureText(text).width + 14 * k; g.font = was;
-  const on = v => Math.max(l, Math.min(r, v + by[0])), x = Math.max(l + w / 2 + 6 * k, Math.min(r - w / 2 - 6 * k, (on(a[0]) + on(b[0])) / 2)), y = by[1] + (by[1] > 0 ? Math.max(a[1], b[1]) + 18 * k : Math.min(a[1], b[1]) - 18 * k);
-  return [x - w / 2, (by[1] > 0 ? y : Math.max(20 * k, y)) - 11 * k, w, 22 * k];
+  const on = v => Math.max(l, Math.min(r, v + by[0])), x = Math.max(l + w / 2 + 6 * k, Math.min(r - w / 2 - 6 * k, (on(a[0]) + on(b[0])) / 2)), below = by[1] > 0 && by[1] + Math.max(a[1], b[1]) + 29 * k <= low, y = by[1] + (below ? Math.max(a[1], b[1]) + 18 * k : Math.min(a[1], b[1]) - 18 * k);
+  return [x - w / 2, (below ? y : Math.max(20 * k, y)) - 11 * k, w, 22 * k];
 }
 export function drawSection(cv, s, o) {
   const g = cv.getContext('2d', { willReadFrequently: true }), W = cv.width, H = cv.height, k = o.scale;
@@ -63,7 +63,7 @@ export function drawSection(cv, s, o) {
     g.fillText(t, pad.l + w / 2, pad.t - 18 * k);
   }
   const spans = (o.measures || []).filter(({ a, b, by }) => Math.max(a.m, b.m) + (by?.m || 0) >= o.a && Math.min(a.m, b.m) + (by?.m || 0) <= o.b).map(q => {
-    const { a, b, by } = q, at = [[frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], measured(q), by && [frame.x(by.m) - frame.x(0), frame.y(by.d) - frame.y(0)], [pad.l, pad.l + w]], [u, v, , [mx, my] = [0, 0]] = at;
+    const { a, b, by } = q, at = [[frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], measured(q), by && [frame.x(by.m) - frame.x(0), frame.y(by.d) - frame.y(0)], [pad.l, pad.l + w, pad.t + h]], [u, v, , [mx, my] = [0, 0]] = at;
     put.push(rulerBox(g, k, ...at), [Math.min(u[0], v[0]) + mx, Math.min(u[1], v[1]) + my - 5 * k, Math.abs(u[0] - v[0]), Math.abs(u[1] - v[1]) + 10 * k]); return { q, at };
   });
   const inside = (v, a, b) => Math.max(a, Math.min(Math.max(a, b), v)), seen = (o.labels || []).filter(l => l.d >= o.from && l.d <= o.to && l.m >= o.a && l.m <= o.b), broad = l => g.measureText(l.text).width + 14 * k;
@@ -71,8 +71,9 @@ export function drawSection(cv, s, o) {
   /** The height of a label moved by hand, above or below its own point if it would cover it. */
   const level = (l, tw) => { const y = frame.y(l.d), v = down(frame.y(l.at.d)); if (Math.abs(across(l, tw) - frame.x(l.m)) > tw / 2 + 4 * k || Math.abs(v - y) > 16 * k) return v; const up = v <= y ? -1 : 1, t = y + up * 22 * k; return t === down(t) ? t : down(y - up * 22 * k); };
   g.font = `${12 * k}px system-ui, sans-serif`; for (const l of seen) if (l.at) { const tw = broad(l); put.push([across(l, tw) - tw / 2, level(l, tw) - 11 * k, tw, 22 * k]); }
-  /** The first free corner for a box, or the first asked for if all are taken. */
-  const corner = (id, bw, bh, order) => { const own = o.places?.[id]; if (own) { const b = [inside(pad.l + own[0] * w, pad.l, pad.l + w - bw), inside(pad.t + own[1] * h, pad.t, pad.t + h - bh), bw, bh]; frame.plates.push({ id, box: b }); return b; } const all = order.map(c => [c[1] === 'l' ? pad.l + 10 * k : pad.l + w - bw - 10 * k, c[0] === 'b' ? pad.t + h - bh - 8 * k : pad.t + 8 * k, bw, bh]); const b = all.find(b => !meets(b)) || all[0]; frame.plates.push({ id, box: b }); return b; };
+  if (o.last) for (const l of seen) put.push([frame.x(l.m) - 4 * k, frame.y(l.d) - 4 * k, 8 * k, 8 * k]);
+  /** The first free corner for a box, then the first free place above or below one. */
+  const corner = (id, bw, bh, order) => { const own = o.places?.[id]; if (own) { const b = [inside(pad.l + own[0] * w, pad.l, pad.l + w - bw), inside(pad.t + own[1] * h, pad.t, pad.t + h - bh), bw, bh]; frame.plates.push({ id, box: b }); return b; } const all = order.map(c => [c[1] === 'l' ? pad.l + 10 * k : pad.l + w - bw - 10 * k, c[0] === 'b' ? pad.t + h - bh - 8 * k : pad.t + 8 * k, bw, bh]); const b = [0, 1, 2, 3].flatMap(n => all.map(([x, y, u, v], i) => [x, y + (order[i][0] === 'b' ? -1 : 1) * n * (v + 5 * k), u, v])).find(b => !meets(b)) || all[0]; frame.plates.push({ id, box: b }); return b; };
   if (show.scale) { const bar = nice(long / 7), bw = bar / long * w, spot = corner('scale', bw + 24 * k, 30 * k, ['br', 'bl', 'tr', 'tl']), bx = spot[0] + 12 * k, by = spot[1] + 22 * k; plate(...spot);
   g.strokeStyle = '#17202a'; g.lineWidth = 1.5 * k; g.beginPath(); g.moveTo(bx, by - 4 * k); g.lineTo(bx, by + 4 * k); g.moveTo(bx, by); g.lineTo(bx + bw, by); g.moveTo(bx + bw, by - 4 * k); g.lineTo(bx + bw, by + 4 * k); g.stroke();
   g.textAlign = 'center'; g.fillStyle = '#17202a'; g.font = `${12 * k}px system-ui, sans-serif`; g.fillText(metres(bar), bx + bw / 2, by - 11 * k); }
@@ -83,11 +84,16 @@ export function drawSection(cv, s, o) {
   measure(spans.filter(s => s.q !== o.active));
   const named = [], leads = [], crosses = ([bx, by, bw, bh], u, v, x, y) => { for (let t = 0.05; t < 1; t += 0.05) { const p = u + (x - u) * t, q = v + (y - v) * t; if (p > bx && p < bx + bw && q > by && q < by + bh) return true; } return false; };
   for (const l of seen) put.push([frame.x(l.m) - 4 * k, frame.y(l.d) - 4 * k, 8 * k, 8 * k]);
+  // On a short screen the text of a measurement comes first: labels keep off it, and one whose point is under it waits until there is room.
+  const tight = o.last && h < 230 * k, tags = tight ? frame.names.filter(q => q.ends).map(q => q.box) : [];
   for (const l of seen) {
+    if (tags.some(([u, v, bw, bh]) => frame.x(l.m) > u && frame.x(l.m) < u + bw && frame.y(l.d) > v && frame.y(l.d) < v + bh)) continue;
     const x = frame.x(l.m), y = frame.y(l.d), tw = broad(l), side = y < pad.t + h * 0.6 ? -1 : 1;
     let lx = across(l, tw), ly = l.at ? level(l, tw) : down(y + side * 40 * k);
+    // Where the screen is short, labels moved by hand can end up on top of each other. Those are placed like the rest.
+    const hand = l.at && !(tight && [...named, ...tags].some(([u, v, bw, bh]) => u < lx + tw / 2 && u + bw > lx - tw / 2 && v < ly + 11 * k && v + bh > ly - 11 * k));
     // Labels take the nearest free spot, clear of each other and of what they point at, unless they were moved by hand.
-    if (!l.at) {
+    if (!hand) {
       const was = o.last?.get(l), home = lx, cost = ([u, v, n]) => (n < 0 ? -90 * k : 0) + Math.hypot(u - x, v - y) + ((v < y) === (side < 0) ? 0 : 90 * k) + 120 * k * (named.filter(b => crosses(b, u, v, x, y)).length + leads.filter(q => crosses([u - tw / 2, v - 11 * k, tw, 22 * k], ...q)).length);
       const spots = [0, -0.3, 0.3, -0.6, 0.6, -1.1, 1.1].flatMap(over => Array.from({ length: 16 }, (_, n) => [inside(home + over * tw, pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k), y + (n < 8 ? side : -side) * (36 + 12 * (n % 8)) * k, n])).concat(was ? [[x + was[0] * k, y + was[1] * k, -1]] : []).filter(([u]) => u === inside(u, pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k)).filter(([u, v]) => v === down(v) && !meets([u - tw / 2, v - 11 * k, tw, 22 * k], 4 * k));
       if (spots.length) { [lx, ly] = spots.reduce((a, b) => cost(b) < cost(a) ? b : a); o.last?.set(l, [(lx - x) / k, (ly - y) / k]); }
@@ -95,7 +101,7 @@ export function drawSection(cv, s, o) {
       else if (o.last) { g.fillStyle = '#fff'; g.beginPath(); g.arc(x, y, 4 * k, 0, 7); g.fill(); g.fillStyle = '#17202a'; g.beginPath(); g.arc(x, y, 2.5 * k, 0, 7); g.fill(); frame.names.push({ key: l, x, y, cx: x, cy: y, dot: true, box: [x - 7 * k, y - 7 * k, 14 * k, 14 * k] }); continue; }
     }
     named.push([lx - tw / 2, ly - 11 * k, tw, 22 * k]); leads.push([lx, ly, x, y]);
-    if (!l.at) put.push([lx - tw / 2, ly - 11 * k, tw, 22 * k]);
+    if (!hand) put.push([lx - tw / 2, ly - 11 * k, tw, 22 * k]);
     g.strokeStyle = '#17202a'; g.lineWidth = 1.3 * k; g.beginPath(); g.moveTo(lx, ly); g.lineTo(x, y); g.stroke();
     g.fillStyle = '#17202a'; g.beginPath(); g.arc(x, y, 2.5 * k, 0, 7); g.fill(); frame.names.push({ key: l, x, y, cx: lx, cy: ly, box: [lx - tw / 2, ly - 11 * k, tw, 22 * k] });
   }

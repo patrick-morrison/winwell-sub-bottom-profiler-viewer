@@ -4,6 +4,7 @@ import { sections, trim, utm } from './cuts.js';
 import { methods } from './methods.js';
 import { makeSaver, recipeIn } from './save.js';
 import { makeLabels, press } from './labels.js';
+import { phone, pinch, makePhone } from './phone.js';
 import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
@@ -185,12 +186,14 @@ function listLines() {
     b.textContent = l.run; s.textContent = `${Math.round(l.length)} m`; b.append(s); b.onclick = () => pick(l); li.classList.toggle('off', !l.on); li.append(c, b); l.row = li; return li;
   })); total();
 }
-function total() { if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
+function total() { tellBar(); if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
 function pick(l) {
   if (now) now.row?.setAttribute('aria-current', false);
   if (carried) carry(null, true); now = l; draft = grab = pan = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
-  evenUp(l); setDepth(); marks(); paintNow(); $('secbox').classList.toggle('waiting', !l.image); pump(); detail(); paint(); showFence();
+  evenUp(l); setDepth(); marks(); paintNow(); $('secbox').classList.toggle('waiting', !l.image); pump(); detail(); paint(); showFence(); tellBar();
 }
+/** Says which line is open, on the bar a phone has. */
+function tellBar() { if (now) bars.bar(capital(called(now)), `${Math.round(now.length)} m, ${lines.indexOf(now) + 1} of ${lines.length}`, lines.indexOf(now), lines.length); }
 function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, lines.indexOf(now) + by))]); }
 
 // ---- sections cut from a volume -----------------------------------------
@@ -357,9 +360,11 @@ function under(e, clamp) {
 }
 let from = null, grab = null, pan = null;
 /** The label or measurement under the pointer. */
-function itemAt(e) { const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return now?.image && frame?.names.findLast(({ box: b, ...q }) => (x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3]) || Math.hypot(q.x - x, q.y - y) < 8 * k); }
+/** A finger is less exact than a mouse, so it catches things from further off. */
+const finger = e => e.pointerType === 'touch' ? 1.8 : 1;
+function itemAt(e) { const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return now?.image && frame?.names.findLast(({ box: b, ...q }) => (x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3]) || Math.hypot(q.x - x, q.y - y) < 8 * k * finger(e)); }
 /** The end of a measurement, or the point of a label, under the pointer. */
-function endAt(e) { const over = itemAt(e); const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; if (over && !over.key.a) return !tool && Math.hypot(over.x - x, over.y - y) < 9 * k ? { key: over.key, end: 'point' } : null; for (const { key, ends } of now?.image && frame ? [...frame.names].reverse() : []) { const i = ends ? ends.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 11 * k) : -1; if (i >= 0) return { key, end: 'ab'[i] }; } return null; }
+function endAt(e) { const over = itemAt(e); const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; if (over && !over.key.a) return !tool && Math.hypot(over.x - x, over.y - y) < 9 * k * finger(e) ? { key: over.key, end: 'point' } : null; for (const { key, ends } of now?.image && frame ? [...frame.names].reverse() : []) { const i = ends ? ends.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 11 * k * finger(e)) : -1; if (i >= 0) return { key, end: 'ab'[i] }; } return null; }
 /** A point pulled level with, or straight below, the other end when it is nearly there. */
 function square(o, p) { const k = frame.k, x = Math.abs(frame.x(o.m) - frame.x(p.m)), y = Math.abs(frame.y(o.d) - frame.y(p.d)); return { ...p, ...(y < 6 * k && x > 4 * y && { d: o.d }), ...(x < 6 * k && y > 4 * x && { m: o.m }) }; }
 const fitIn = (a, b, hi) => { const w = Math.min(b - a, hi); a = Math.max(0, Math.min(hi - w, a)); return [a, a + w]; };
@@ -417,7 +422,7 @@ $('sec').onpointerup = e => {
   // A thin drag crops one way only.
   crop({ a: w < 12 ? r.a : Math.min(a.m, p.m), b: w < 12 ? r.b : Math.max(a.m, p.m), from: h < 12 ? r.from : Math.min(a.d, p.d), to: h < 12 ? r.to : Math.max(a.d, p.d) });
 };
-$('sec').onpointercancel = () => { from = draft = grab = pan = null; $('box').style.display = 'none'; paint(); };
+$('sec').onpointercancel = () => { if (from) draft = null; from = grab = pan = null; $('box').style.display = 'none'; paint(); };
 $('sec').onpointerleave = () => { $('tip').style.display = 'none'; showSpot(null); };
 $('sec').addEventListener('wheel', e => {
   const p = under(e); if (!p) return; e.preventDefault();
@@ -559,7 +564,7 @@ $('savework').onclick = () => {
   const w = { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures,
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...marksOf(l) }])) };
-  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Drop it back in to pick up where you left off.');
+  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Open it here again to pick up where you left off.');
 };
 // ---- labels and figures dropped back in ----
 let waiting = [];
@@ -1034,17 +1039,18 @@ for (const e of all('[data-tune]')) e.addEventListener('change', retune);
 $('use-offset').onclick = () => { const [a, r] = stock.offset; all('[data-tune=ahead]')[0].value = a; all('[data-tune=right]')[0].value = r; retune(); };
 const howOn = () => document.body.classList.contains('how');
 function openHow(on, still = false) {
-  const e = $('how'); if (on === howOn()) return; e.style.top = `${document.querySelector('header').offsetHeight}px`; $('how-open').setAttribute('aria-expanded', on);
+  const e = $('how'); if (on === howOn()) return; if (on) bars.sheet(false); e.style.top = `${document.querySelector('header').offsetHeight}px`; $('how-open').setAttribute('aria-expanded', on);
   // It slides, so it stays on the page until it is out of sight.
   if (on) { e.hidden = false; tellHow(); e.offsetWidth; } document.body.classList.toggle('still', still); document.body.classList.toggle('how', on);
   if (!on) Promise.allSettled(e.getAnimations().map(a => a.finished)).then(() => { if (!howOn()) e.hidden = true; });
 }
 /** Opens the panel the first time files are dropped in, where there is room for it. It does not slide then, so the map fits the space it ends up with. */
 let offered = false;
-function offerHow() { if (!offered && innerWidth > 700) openHow(true, true); offered = true; }
+function offerHow() { if (!offered && !phone.matches && innerWidth > 700) openHow(true, true); offered = true; }
 $('how-open').onclick = () => openHow(!howOn()); $('how-close').onclick = () => { openHow(false); $('how-open').focus(); };
 $('how').onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); openHow(false); $('how-open').focus(); } };
 $('how').querySelector('form').onsubmit = e => e.preventDefault();
+const bars = makePhone({ step, changed: () => { map?.resize(); paint(); }, closeHow: () => openHow(false) }); pinch($('sec'), true); pinch($('save-stage'));
 $('how-reset').onclick = attempt(async () => {
   chosen = false; $('hf').value = 0; $('b-cell').value = 0.1; $('b-reach').value = 0.6; $('b-area').value = stock ? 'site' : 'all'; if (Object.keys(START).some(k => tuned[k] !== base()[k])) await importAgain(base()); setWay(startWay()); $('hf').dispatchEvent(new Event('input')); if (view() === 'site') ensureVolume();
 });

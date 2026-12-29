@@ -187,7 +187,7 @@ export function makeSaver(app) {
     for (const e of box.querySelectorAll('[data-for]')) { const id = e.querySelector('input')?.id; e.hidden = !e.dataset.for.split(' ').some(k => has[k]) || (id in there && !there[id]); }
     $('save-name').placeholder = app.called(what); tellLine(); pickLabels(what);
     $('save-names').nextElementSibling.textContent = what === 'site' ? 'Labels' : 'Map labels';
-    $('save-hint').textContent = `${what === 'site' ? 'Drag to turn the view' : 'Drag the picture to move it'}, and scroll to zoom. Drag a label${what === 'section' || what === 'both' ? ', measurement, legend or scale bar' : ''} to move it in this figure only, and double-click to put it back.`;
+    const touch = matchMedia('(pointer:coarse)').matches; $('save-hint').textContent = `${what === 'site' ? 'Drag to turn the view' : 'Drag the picture to move it'}, and ${touch ? 'pinch' : 'scroll'} to zoom. Drag a label${what === 'section' || what === 'both' ? ', measurement, legend or scale bar' : ''} to move it in this figure only, and double-${touch ? 'tap' : 'click'} to put it back.`;
   }
   /** Labels start as they are on the view being saved. */
   const size = () => { [$('save-w').value, $('save-h').value] = SIZES[kind()]; $('save-names').checked = $(kind() === 'site' ? 's-labels' : 'm-labels').checked; };
