@@ -4,7 +4,7 @@ import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { palettes, colour, onBlack } from './palettes.js';
 import { paintLabels } from './labels.js';
 
-export function makeSite(canvas, host, { names = () => [], drawn = () => {} } = {}) {
+export function makeSite(canvas, host, { names = () => [], labelled = () => true, drawn = () => {} } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   renderer.xr.enabled = true;
@@ -209,7 +209,8 @@ export function makeSite(canvas, host, { names = () => [], drawn = () => {} } = 
     if (asked || !navigator.xr) return; asked = true;
     if (!(await Promise.all(['immersive-ar', 'immersive-vr'].map(m => navigator.xr.isSessionSupported(m).catch(() => false)))).some(Boolean)) return;
     headset = await (await import('./headset.js')).makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids: [surface, bed, sea], uniforms, extent: () => [span(), info.dz * info.nz * stretch.scale.y || 3],
-      onStart() { orbit.enabled = false; }, onEnd() { orbit.enabled = true; camera.fov = 45; camera.zoom = 1; size(); view(); } });
+      frame: shift, marks: () => { if (!labelled()) return []; const [e, n] = middle(); return names().map(q => ({ key: q.key, text: q.text, at: new THREE.Vector3(q.at[0] - e, -q.d, -(q.at[1] - n)) })); },
+      onStart() { orbit.enabled = false; host.classList.add('worn'); }, onEnd() { orbit.enabled = true; host.classList.remove('worn'); camera.fov = 45; camera.zoom = 1; size(); view(); } });
   }
 
   // A plain scale bar, true on the riverbed at the middle of the view.

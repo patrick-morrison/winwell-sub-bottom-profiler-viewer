@@ -2,26 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <title>Winwell sub-bottom profiling viewer</title>
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=fb865892">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fb865892","./figure.js":"./figure.js?v=fb865892","./site3d.js":"./site3d.js?v=fb865892","./cuts.js":"./cuts.js?v=fb865892","./methods.js":"./methods.js?v=fb865892","./save.js":"./save.js?v=fb865892","./labels.js":"./labels.js?v=fb865892","./photo.js":"./photo.js?v=fb865892","./phone.js":"./phone.js?v=fb865892","./palettes.js":"./palettes.js?v=fb865892"}}</script>
-<link rel="modulepreload" href="figure.js?v=fb865892">
-<link rel="modulepreload" href="palettes.js?v=fb865892">
-<link rel="modulepreload" href="cuts.js?v=fb865892">
-<link rel="modulepreload" href="methods.js?v=fb865892">
-<link rel="modulepreload" href="save.js?v=fb865892">
-<link rel="modulepreload" href="labels.js?v=fb865892">
-<link rel="modulepreload" href="photo.js?v=fb865892">
-<link rel="modulepreload" href="phone.js?v=fb865892">
-<script type="module" src="app.js?v=fb865892"></script>
+<link rel="stylesheet" href="style.css?v=fbf0ac84">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fbf0ac84","./tags.js":"./tags.js?v=fbf0ac84","./figure.js":"./figure.js?v=fbf0ac84","./site3d.js":"./site3d.js?v=fbf0ac84","./cuts.js":"./cuts.js?v=fbf0ac84","./methods.js":"./methods.js?v=fbf0ac84","./save.js":"./save.js?v=fbf0ac84","./labels.js":"./labels.js?v=fbf0ac84","./photo.js":"./photo.js?v=fbf0ac84","./phone.js":"./phone.js?v=fbf0ac84","./palettes.js":"./palettes.js?v=fbf0ac84"}}</script>
+<link rel="modulepreload" href="figure.js?v=fbf0ac84">
+<link rel="modulepreload" href="palettes.js?v=fbf0ac84">
+<link rel="modulepreload" href="cuts.js?v=fbf0ac84">
+<link rel="modulepreload" href="methods.js?v=fbf0ac84">
+<link rel="modulepreload" href="save.js?v=fbf0ac84">
+<link rel="modulepreload" href="labels.js?v=fbf0ac84">
+<link rel="modulepreload" href="photo.js?v=fbf0ac84">
+<link rel="modulepreload" href="phone.js?v=fbf0ac84">
+<script type="module" src="app.js?v=fbf0ac84"></script>
 <script>
 // Phones, either way up, get their own layout.
 window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
 { const m = matchMedia(PHONE), set = () => document.documentElement.classList.toggle('phone', m.matches); m.addEventListener('change', set); set(); }
+// Fingers zoom the map, profile and 3D, never the page. The pictures catch every pinch, so a zoomed page could not be zoomed back out.
+if (matchMedia('(pointer:coarse)').matches) for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => e.preventDefault(), { passive: false });
 // Shows the viewer as soon as an example is pressed, even while the rest of the page is still downloading.
 function opening(b) { const d = document, s = d.body.dataset; s.view = 'lines'; d.body.classList.add('opening'); d.getElementById('site').value = b.textContent; d.getElementById('status').textContent = `Opening ${b.textContent}`; for (const id of ['mapwrap', 'secbox']) d.getElementById(id).classList.add('waiting'); }
 // If the page's own code does not arrive, it says so and goes back to the start.

@@ -1,6 +1,6 @@
 :root { --ink:#17202a; --soft:#5d6975; --line:#d9dee3; --paper:#fff; --wash:#f1f3f5; --bar:#212529; --hot:#e4572e; color-scheme:light; }
 * { box-sizing:border-box; } [hidden] { display:none !important; }
-html,body { height:100%; margin:0; }
+html,body { height:100%; margin:0; } html,body,body * { touch-action:pan-x pan-y; }
 body { display:flex; flex-direction:column; font:13px/1.4 system-ui,sans-serif; color:var(--ink); background:var(--paper); overflow:hidden; }
 button,.button,select,input[type=number] { font:inherit; color:inherit; background:var(--paper); border:1px solid var(--line); border-radius:5px; padding:4px 9px; cursor:pointer; white-space:nowrap; }
 button:hover,.button:hover { border-color:var(--soft); } button:disabled { opacity:.45; cursor:default; } button[aria-pressed=true] { background:var(--ink); color:#fff; border-color:var(--ink); }
@@ -59,6 +59,7 @@ fieldset { border:0; margin:0; padding:0 0 0 1px; display:flex; flex-wrap:wrap; 
 #start .lead { color:var(--ink); font-size:16px; }
 #secwrap>.tools { flex-wrap:wrap; row-gap:6px; }
 #scale:not([hidden]) { position:absolute; right:12px; bottom:54px; display:grid; justify-items:center; gap:4px; font-size:12px; color:#fff; text-shadow:0 0 4px #000; pointer-events:none; } #scale i { height:2px; background:#fff; box-shadow:0 0 4px #000; }
+.worn .names,.worn #scale:not([hidden]),.worn #views { visibility:hidden; }
 #site3d>#headset,#site3d>#VRButton { position:absolute; left:50% !important; bottom:16px !important; translate:-50%; width:auto !important; padding:9px 18px !important; border:1px solid #adb5bd !important; border-radius:6px !important; background:#212529 !important; color:#fff !important; font:15px system-ui !important; opacity:1 !important; }
 #menu:not([hidden]) { position:fixed; z-index:20; display:grid; width:250px; padding:5px; background:#fff; color:#212529; border:1px solid #ced4da; border-radius:7px; box-shadow:0 6px 20px #0003; outline:0; } #menu button { border:0; background:none; text-align:left; padding:6px 8px; } #menu button:hover,#menu button:focus-visible { background:#f1f3f5; } #menu [hidden] { display:none; }
 #m-form { display:flex; gap:5px; padding:3px 3px 5px; } #m-form input { flex:1; min-width:0; font:13px system-ui; padding:5px 7px; border:1px solid #ced4da; border-radius:4px; } #menu #m-ok { background:#17202a; color:#fff; padding:5px 10px; } #menu #m-remove { color:#b3261e; }

@@ -2,13 +2,14 @@
 import * as THREE from 'three';
 import { ARManager } from './vendor/below/core/ARManager.js';
 import { VRButton } from './vendor/three/VRButton.js';
+import { makeTags } from './tags.js';
 
 const WIDTH = 1.2;                                  // metres across when it first appears
 const START = new THREE.Vector3(0, -0.45, -1.2);    // from the wearer's eyes
 const FIRST = 250e3, FEWEST = 40e3;                 // sounder points drawn at first, and at worst
 
 /** Puts `world` in a headset, if there is one. `changed` must be called when its points or settings change, with the point size if that was set. */
-export async function makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids, uniforms, extent, onStart, onEnd }) {
+export async function makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids, uniforms, extent, frame, marks, onStart, onEnd }) {
   const can = m => navigator.xr.isSessionSupported(m).catch(() => false), augmented = await can('immersive-ar');
   if (!augmented && !await can('immersive-vr')) return null;
 
@@ -42,6 +43,21 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
   // Hands must be in sight to grab. Controllers are tracked at your sides too.
   const inView = hands.isHandInView.bind(hands); hands.isHandInView = (h, c) => h.userData.controller ? h.userData.controller.visible : inView(h, c);
 
+  // On a phone, one finger slides the model over a level plane. Two turn and scale it about the point between them.
+  const touch = [null, null], level = new THREE.Plane(new THREE.Vector3(0, 1, 0)), ray = new THREE.Ray(), under = new THREE.Vector3(); let last = null;
+  [0, 1].forEach(i => { const c = renderer.xr.getController(i); let finger = false; c.addEventListener('connected', e => { finger = e.data.targetRayMode === 'screen'; }); c.addEventListener('selectstart', () => { if (finger) { touch[i] = c; last = null; } }); for (const b of ['selectend', 'disconnected']) c.addEventListener(b, () => { if (touch[i]) { touch[i] = null; last = null; } }); });
+  function fingers() {
+    const g = ar.modelGroup, down = touch.filter(Boolean); if (!down.length) return; level.constant = -g.position.y;
+    const at = down.map(c => { c.updateWorldMatrix(true, false); ray.origin.setFromMatrixPosition(c.matrixWorld); ray.direction.setFromMatrixColumn(c.matrixWorld, 2).negate(); return ray.intersectPlane(level, under) && under.distanceTo(ray.origin) < 12 ? [under.x, under.z] : null; });
+    if (!at.every(Boolean)) { last = null; return; } const mid = i => at.reduce((a, p) => a + p[i], 0) / at.length, now = { n: at.length, x: mid(0), z: mid(1), long: 1, turn: 0 };
+    if (at.length > 1) { const dx = at[1][0] - at[0][0], dz = at[1][1] - at[0][1]; now.long = Math.max(0.02, Math.hypot(dx, dz)); now.turn = Math.atan2(-dz, dx); }
+    if (last?.n === now.n) {
+      const k = hands.limitScale(g.scale.x * now.long / last.long, g.scale.x) / g.scale.x, a = now.turn - last.turn, x = (g.position.x - last.x) * k, z = (g.position.z - last.z) * k;
+      g.scale.multiplyScalar(k); g.rotation.y += a; g.position.x = now.x + x * Math.cos(a) + z * Math.sin(a); g.position.z = now.z - x * Math.sin(a) + z * Math.cos(a);
+    } last = now;
+  }
+
+  const tags = makeTags({ scene, frame, marks, px: uniforms.px });
   // Only the points in view under the present settings are sent, in random order, so any first part of them is an even sample.
   const drawn = { sounder: 0, bed: 0 }; let share = 1, ceiling = 1, on = false;
   function shuffled(n, keep) {
@@ -73,7 +89,7 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
   });
   ar.on('session-end', () => {
     on = false; for (const [o, m] of plain) { o.material.dispose(); o.material = m; } plain = [];
-    drop(); cloud.geometry.setIndex(null); cloud.geometry.setDrawRange(0, Infinity);
+    tags.end(); drop(); cloud.geometry.setIndex(null); cloud.geometry.setDrawRange(0, Infinity);
     uniforms.size.value = own; uniforms.most.value = 60; scene.add(world); onEnd();
   });
 
@@ -92,7 +108,7 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
     changed(dot = own) { if (!on) return; own = dot; sort(); thin(share); },
     frame(now) {
       const ms = before ? now - before : 14; before = now; pace(ms, now);
-      uniforms.px.value = renderer.xr.getCamera().cameras[0]?.viewport.w || 1800; ar.update(Math.min(ms, 100)); renderer.render(scene, camera);
+      uniforms.px.value = renderer.xr.getCamera().cameras[0]?.viewport.w || 1800; ar.update(Math.min(ms, 100)); fingers(); tags.update(ms, now, renderer.xr.getCamera(), extent()[0] * ar.modelGroup.scale.x); renderer.render(scene, camera);
     },
   };
 }
