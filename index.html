@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=b594554b">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b594554b","./figure.js":"./figure.js?v=b594554b","./site3d.js":"./site3d.js?v=b594554b","./cuts.js":"./cuts.js?v=b594554b","./methods.js":"./methods.js?v=b594554b","./photo.js":"./photo.js?v=b594554b","./palettes.js":"./palettes.js?v=b594554b"}}</script>
-<script type="module" src="app.js?v=b594554b"></script>
+<link rel="stylesheet" href="style.css?v=0e583564">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=0e583564","./figure.js":"./figure.js?v=0e583564","./site3d.js":"./site3d.js?v=0e583564","./cuts.js":"./cuts.js?v=0e583564","./methods.js":"./methods.js?v=0e583564","./photo.js":"./photo.js?v=0e583564","./palettes.js":"./palettes.js?v=0e583564"}}</script>
+<script type="module" src="app.js?v=0e583564"></script>
 </head>
 <body data-view="start">
 <header>
@@ -62,18 +62,20 @@
         <label>Colours <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label>Hide weak <input id="floor" type="range" min="0" max="0.8" step="0.01" value="0.25"><output></output></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
-        <div class="rawonly"><hr>
+        <div class="rawonly" id="steps">
+        <label title="Sets the steps below. Envelope only is closest to ISE's own grids. Echo rise is like Algo1P in ISE, and Unprocessed like AlgoAMP.">Start from <select id="f-way"><option value="report">Four Barges report</option><option value="envelope">Envelope only</option><option value="none">Unprocessed</option><option value="rise">Echo rise</option><option value="own" disabled>Your own</option></select></label>
         <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
         <label><input type="checkbox" id="f-band" checked> <span id="f-bandname">Keep 5–15 kHz</span></label>
         <label><input type="checkbox" id="f-ring"> Remove ringing</label>
         <label><input type="checkbox" id="f-spike"> Remove spikes</label>
         <label title="Like the Post step in Innomar's ISE. Takes away most of the echo just above, so layers stand out."><input type="checkbox" id="f-post" checked> Sharpen layers</label>
+        <label title="Shows where the echo gets stronger with depth, like Algo1P in Innomar's ISE"><input type="checkbox" id="f-rise"> Echo rise</label>
         <label title="The middle value of this many pings">Median pings <input type="range" id="f-median" min="1" max="9" step="2" value="3"><output></output></label>
         <label title="The average of this many pings">Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="1"><output></output></label>
         <label title="Drops echoes weaker than this share of the strongest a file can hold">Drop under <input type="range" id="f-cut" min="0" max="20" step="1" value="5"><output></output></label>
         <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
         <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
-        <p>Channel and filters also apply to the 3D.</p></div>
+        </div>
         <button id="f-reset" title="The settings in the Four Barges report">Reset</button>
       </div></details>
       <button id="savefig">Save figure</button>
@@ -92,7 +94,8 @@
     </fieldset>
     <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="grey">Greyscale</option><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option></select></div>
     <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
-    <label class="quick">Hide weak <input id="v-level" type="range" min="0.05" max="0.98" step="0.005"></label>
+    <label class="quick">Hide weak <input id="v-level" type="range" min="0.0078" max="0.98" step="0.005"></label>
+    <details id="process" hidden><summary class="button">Processing</summary><div class="pop"></div></details>
     <details id="settings"><summary class="button">Settings</summary><div class="pop">
       <label>From <input id="v-top" type="range" min="-0.5" max="3" step="0.05" value="0.15"><output></output></label>
       <label>To <input id="v-bottom" type="range" min="0.1" max="4" step="0.05" value="2"><output></output></label>
@@ -101,7 +104,8 @@
       <label>Point size <input id="v-size" type="range" min="0.2" max="4" step="0.1" value="1"><output></output></label>
       <label>Opacity <input id="v-opacity" type="range" min="0.05" max="1" step="0.05" value="0.4"><output></output></label>
       <label>Colour <select id="v-colour"><option value="strength">Strength</option><option value="depth">Depth below bed</option></select></label>
-      <label>Palette <select id="v-palette"><option value="magma">Magma</option><option value="viridis">Viridis</option><option value="rainbow">Rainbow</option><option value="grey">Greyscale</option></select></label>
+      <label>Palette <select id="v-palette"><option value="magma">Magma</option><option value="viridis">Viridis</option><option value="rainbow">Rainbow</option><option value="report">ISE colours</option><option value="grey">Greyscale</option></select></label>
+      <button id="c-fit" title="Spreads the palette over the points on screen">Fit colours to view</button>
       <div id="m-more" hidden><hr>
         <label>Multibeam <input id="m-opacity" type="range" min="0.1" max="1" step="0.05" value="0.75"><output></output></label>
         <label>Raise <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
@@ -121,7 +125,7 @@
   </div>
   <div id="scale" title="True at the middle of the view" hidden><span></span><i></i></div>
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
-  <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span><small id="g-credit" hidden>Imagery: Esri, Maxar, Earthstar Geographics</small></div>
+  <div id="legend"><b id="volname"></b><div id="key" title="Drag the ends to spread the colours. Double-click to reset."><canvas id="ramp" width="256" height="34"></canvas><input id="c-low" type="range" min="0" max="1" step="0.005" aria-label="Palette starts at"><input id="c-high" type="range" min="0" max="1" step="0.005" aria-label="Palette ends at"></div><div id="ends"><span></span><span></span><span></span></div><input type="hidden" id="v-c0"><input type="hidden" id="v-c1"><input type="hidden" id="v-d0"><input type="hidden" id="v-d1"><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span><small id="g-credit" hidden>Imagery: Esri, Maxar, Earthstar Geographics</small></div>
 </main>
 <section id="how" aria-label="Methods" hidden>
   <div class="row"><h2>Methods</h2><button id="how-close" aria-label="Close methods">×</button></div>

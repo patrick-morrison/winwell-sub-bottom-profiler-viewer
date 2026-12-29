@@ -27,15 +27,22 @@ async function open({ id, file }) {
 const does = {
   async add(f) { current = null; return json(await open(f)); },
   async section({ line, filters, hf, width, a = 0, b = 1 }) { await open(line); return go(x.section(nums(filters), hf, width, a, b)); },
-  async grid({ jobs, spec, filters, hf }) {
-    go(x.grid_begin(nums(spec)));
-    for (let i = 0; i < jobs.length; i++) { await open(jobs[i]); go(x.grid_add(nums(filters), hf)); postMessage({ progress: (i + 1) / jobs.length }); }
-    return json(go(x.grid_finish(nums(filters), hf)));
+  // A volume is built by several workers. Each begins, adds lines, then shares what the others need of them.
+  // Each then takes the shares for its own strip and fills it, and one joins the strips.
+  begin: ({ spec }) => { go(x.grid_begin(nums(spec))); },
+  async line({ line, n, filters, hf }) { await open(line); go(x.grid_add(nums(filters), hf, n)); },
+  rows: () => go(x.grid_rows()),
+  share: ({ edges }) => edges.slice(1).map((b, i) => go(x.grid_share(edges[i], b))),
+  take({ spec, shares, a, b }) { go(x.grid_begin(nums(spec))); for (const s of shares) go(x.grid_take(put(new Uint8Array(s)), s.byteLength)); return go(x.grid_spread(a, b)); },
+  fill({ ranges, a, b }) { const o = go(x.grid_fill(put(new Uint8Array(ranges)), ranges.byteLength, a, b)); return { part: o, columns: x.out_split() }; },
+  join({ spec, parts, ranges, filters, hf }) {
+    go(x.grid_begin(nums(spec))); for (const p of parts) go(x.grid_part(put(new Uint8Array(p.part)), p.part.byteLength, p.columns));
+    return json(go(x.grid_join(nums(filters), hf, put(new Uint8Array(ranges)), ranges.byteLength)));
   },
   tune({ sound }) { current = null; x.tune(sound); },
   async ascii({ files, unit, cell, pick }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0, unit)); } return json(go(x.ascii_finish(cell, pick))); },
   async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
-  base: ({ level, buried }) => go(x.base(level, buried)),
+  base: ({ from, to, first }) => go(x.base(from, to, first)),
   bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),
   surface({ level, top, bottom, speck }) { const o = go(x.surface(level, top, bottom, speck)), s = x.out_split(); return { pos: o.slice(0, s), idx: o.slice(s) }; },
   bed: () => go(x.bed()), save: () => go(x.save()),
@@ -66,7 +73,7 @@ onmessage = ({ data: { n, what, args } }) => {
   queue = queue.then(async () => {
     try {
       const r = await does[what](args || {});
-      postMessage({ n, r }, r instanceof ArrayBuffer ? [r] : r?.pos instanceof ArrayBuffer ? [r.pos, r.idx] : []);
+      postMessage({ n, r }, [r, r?.pos, r?.idx, r?.part, ...(Array.isArray(r) ? r : [])].filter(b => b instanceof ArrayBuffer));
     } catch (e) { postMessage({ n, error: e.message || String(e) }); }
   });
 };

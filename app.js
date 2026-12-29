@@ -12,11 +12,11 @@ const $ = id => document.getElementById(id), val = id => +$(id).value, all = q =
 // One worker owns the volume. A few more prepare sections ahead of time.
 function engine() {
   const w = new Worker(`worker.js${new URL(import.meta.url).search}`), waiting = new Map(); let n = 0;
-  w.onmessage = ({ data: d }) => { if (d.progress) return busy(`Building 3D, ${Math.round(d.progress * 100)}%`); const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
+  w.onmessage = ({ data: d }) => { const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
   w.onerror = e => say(`The reader stopped: ${e.message}`, true);
-  return (what, args) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }); });
+  return (what, args, give = []) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }, give); });
 }
-const ask = engine(), pool = Array.from({ length: Math.max(2, Math.min(5, (navigator.hardwareConcurrency || 4) - 2)) }, () => ({ ask: engine(), busy: false }));
+const ask = engine(), pool = Array.from({ length: Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)) }, () => ({ ask: engine(), busy: false }));
 function say(t, bad) { $('status').textContent = t; $('status').classList.toggle('bad', !!bad); }
 /** The spinner over the 3D view. */
 function busy(t) { $('busy').hidden = !t; if (t) $('busy').lastElementChild.textContent = t; }
@@ -47,14 +47,16 @@ async function tune(t) {
 }
 // The high channel's own signal lies outside this band, so only the low channel is cut to it.
 const band = () => $('f-band').checked && !val('hf');
-const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), $('f-post').checked ? 1 : 0, val('f-cut') / 100];
+const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), $('f-post').checked ? 1 : 0, val('f-cut') / 100, $('f-rise').checked ? 1 : 0];
 const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
 function show(v) {
   document.body.dataset.view = v;
   for (const b of all('nav button')) b.setAttribute('aria-pressed', b.dataset.go === v);
-  if (v === 'lines') { map?.resize(); paint(); } tellHow();
+  // One set of processing controls serves both views.
+  if (v === 'site') $('process').lastElementChild.append($('steps')); else $('f-reset').before($('steps'));
+  if (v === 'lines') { map?.resize(); paint(); if (lines.length) pump(); } tellHow();
 }
 const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); overhead(); } else show(lines.length ? 'lines' : 'start'); });
 for (const b of all('nav button')) b.onclick = () => go(b.dataset.go);
@@ -210,6 +212,7 @@ function addCut(r) {
 const ready = l => l?.image?.key === filterKey();
 /** Gives every idle worker the nearest line that is not prepared yet. */
 function pump() {
+  if (building) return;
   const key = filterKey(), at = lines.indexOf(now);
   for (const w of pool) {
     if (w.busy) continue;
@@ -264,13 +267,24 @@ for (const [id, k] of [['from', 0], ['to', 1]]) $(id).addEventListener('input', 
   if (now.crop) now.crop[k ? 'to' : 'from'] = v; else home[k] = v; paint(); showFence();
 });
 // The filters follow Figure 13 of the Four Barges report as closely as this viewer can.
-const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': false, 'f-median': 3, 'f-stack': 1, 'f-post': true, 'f-cut': 5, 'f-noise': 0, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
+const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': false, 'f-median': 3, 'f-stack': 1, 'f-post': true, 'f-rise': false, 'f-cut': 5, 'f-noise': 0, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
 $('f-reset').onclick = () => { for (const [k, v] of Object.entries({ ...DEFAULTS, ...stock?.filters })) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
+// Ways of processing that have been checked against ISE's own output.
+const WAYS = {
+  report: {}, envelope: { 'f-band': false, 'f-post': false, 'f-cut': 3 },
+  none: { 'f-band': false, 'f-post': false, 'f-cut': 0, 'f-median': 1 }, rise: { 'f-band': false, 'f-post': false, 'f-rise': true, 'f-cut': 0, 'f-median': 1 },
+};
+const STEPS = ['f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-rise', 'f-cut', 'f-noise', 'f-agc'], held = id => $(id).type === 'checkbox' ? $(id).checked : +$(id).value;
+/** Every setting of one way. The report left the post-filter out at Applecross. */
+const wayOf = k => ({ ...DEFAULTS, ...WAYS[k], ...(k === 'report' && stock?.filters) });
+$('f-way').onchange = () => { const w = wayOf($('f-way').value); for (const k of STEPS) { const e = $(k); if (e.type === 'checkbox') e.checked = w[k]; else e.value = w[k]; } for (const k of STEPS) $(k).dispatchEvent(new Event('input')); };
+const nameWay = () => { $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; };
+for (const k of STEPS) $(k).addEventListener('input', nameWay); nameWay();
 for (const e of $('filters').querySelectorAll('input,select')) {
   const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
-  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') $('f-band').disabled = !!val('hf'); if (/^f-|^hf$/.test(e.id)) { pump(); detail(); } });
+  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') $('f-band').disabled = !!val('hf'); if (/^f-(?!way)|^hf$/.test(e.id)) { if (view() === 'site') soon(); else pump(); detail(); } });
 }
-addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
+addEventListener('pointerdown', e => { for (const d of ['filters', 'process']) if (!$(d).contains(e.target)) $(d).open = false; });
 
 // ---- section tools ------------------------------------------------------
 for (const b of all('[data-tool]')) b.onclick = () => setTool(tool === b.dataset.tool ? '' : b.dataset.tool);
@@ -356,7 +370,7 @@ $('saveall').onclick = attempt(async () => {
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 'g-opacity'];
+const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-rise', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 'g-opacity'];
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
@@ -544,6 +558,26 @@ function volumePlan(on = lines.filter(l => l.on)) {
   const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
   return { a, spec, key };
 }
+/** Builds a volume with every worker at once. Stops with nothing if the filters change meanwhile, as that asks for another. */
+let building = false;
+async function grid(on, spec) {
+  const key = filterKey(), f = filters(), hf = val('hf'), old = () => filterKey() !== key, all = (g, list = pool) => Promise.all(list.map(g)), t = performance.now(); let next = 0, done = 0; building = true;
+  try {
+    await all(w => w.ask('begin', { spec }));
+    await all(async w => { while (next < on.length && !old()) { const n = next++, l = on[n]; await w.ask('line', { line: { id: l.id, file: l.file }, n, filters: f, hf }); done++; if (performance.now() - t > 400) busy(`Building 3D, ${Math.round(done / on.length * 90)}%`); } });
+    if (old()) return null;
+    // Strips with about as many surveyed columns each.
+    const rows = (await all(w => w.ask('rows'))).map(b => new Uint32Array(b)), sum = rows[0].map((_, i) => rows.reduce((s, r) => s + r[i], 0)), total = sum.reduce((s, v) => s + v, 0), edges = [0]; let s = 0;
+    sum.forEach((v, i) => { s += v; if (s >= total * edges.length / pool.length && edges.length < pool.length && i + 1 < sum.length) edges.push(i + 1); }); edges.push(sum.length);
+    const strips = edges.slice(1).map((b, i) => ({ w: pool[i], a: edges[i], b, i })), shares = await all(w => w.ask('share', { edges }));
+    const each = await all(({ w, a, b, i }) => { const mine = shares.map(q => q[i]); return w.ask('take', { spec, shares: mine, a, b }, mine); }, strips), ranges = await new Blob(each).arrayBuffer(); if (old()) return null;
+    const parts = await all(({ w, a, b }) => w.ask('fill', { ranges, a, b }), strips); if (old()) return null;
+    return await ask('join', { spec, parts, ranges, filters: f, hf }, parts.map(p => p.part));
+  } finally { building = false; setTimeout(pump); }
+}
+let later = 0;
+/** Builds the 3D again a moment after the last change. */
+const soon = () => { clearTimeout(later); later = setTimeout(ensureVolume, 120); };
 const volumeKey = () => volumePlan().key;
 /** Builds the 3D again only if the lines, filters or area have changed. */
 /** Volumes are built one at a time. One opened from a file is not replaced by a build asked for before it. */
@@ -555,13 +589,13 @@ const ensureVolume = latest(async () => {
   if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
   await inTurn(async () => {
   const { a, spec, key } = volumePlan(on); if (opened !== was) return; if (volume?.key === key) return busy();
-  busy('Building 3D');
+  if (!volume) busy('Building 3D');
   try {
     // An example brings its 3D ready made, for its own lines at the usual settings.
     const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5);
     if (made) await setVolume(await ask('load', { file: stock.file }), siteName(), 'lines', key);
     else {
-      const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key);
+      const info = await grid(on, spec); if (!info) return; info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key);
     }
     say(widened());
   } finally { busy(); }
@@ -584,15 +618,28 @@ const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => a
 async function setVolume(info, name, source, key, again) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
-  $('rebuild').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
-  // Send the graphics card the strongest points; it does the cutting from there. The bed is the strongest
-  // thing at any site, so what lies under it has an allowance of its own.
-  const strongest = async (top, bottom, most) => { const h = new Uint32Array(await ask('histogram', { top, bottom })); let low = 255, n = 0; while (low > 1 && n + h[low] < most) n += h[low--]; return Math.min(low + 1, 254); };
-  const low = await strongest(0.15, 4, 1.2e6);
-  site.setPoints(await ask('base', { level: await strongest(-0.5, 0.15, 4e5), buried: low })); refined = ''; $('v-level').min = Math.min(0.95, low / 255);
-  if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
+  $('rebuild').hidden = $('process').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
+  weak = 256; hist = new Uint32Array(await ask('histogram', { top: -0.5, bottom: 4 })); refined = ''; full = false;
+  if (fresh) chosen = false;
+  if (!chosen) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.01) k--; chosen = keepLevel != null && !stock; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
+  await reach(limits().level);
   await seaIn3D(); about(); showFence(); cut(); slice();
 }
+// Hide weak suits itself to each volume until it is moved by hand.
+let chosen = false;
+$('v-level').addEventListener('input', () => { chosen = true; });
+// Every point can be drawn. They are fetched strongest first, down to where Hide weak is set, and further as it is lowered.
+let hist = null, weak = 256, full = false, reaching = Promise.resolve();
+const BATCH = 8e6, millions = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
+const reach = level => reaching = reaching.catch(() => {}).then(async () => {
+  const v = volume, all = hist, count = (a, b) => { let n = 0; for (let i = a; i < b; i++) n += all[i]; return n; }, goal = count(level, 256), big = goal - count(weak, 256) > BATCH;
+  while (weak > level && !full && v === volume && all === hist) {
+    let to = weak, n = 0; while (to > level && (!n || n + all[to - 1] <= BATCH)) n += all[--to];
+    let room; try { room = site.addPoints(await ask('base', { from: to, to: weak, first: weak === 256 ? 1 : 0 })); } catch { room = false; }
+    if (!room) { full = true; return say(`This computer ran out of memory at ${millions(count(weak, 256))} of ${millions(goal)} million points. Raise Hide weak, or use fewer lines or larger voxels.`, true); }
+    weak = to; if (big) say(weak > level ? `Drawing ${millions(count(weak, 256))} of ${millions(goal)} million points` : '');
+  }
+});
 /** A warning when the voxels had to be larger than asked for. */
 function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} voxels, so these are ${size(i.cell)}.` : ''; }
 function about() {
@@ -600,28 +647,30 @@ function about() {
   $('coarse').hidden = !wide; $('coarse').textContent = wide && own ? `${wide} For finer ones, untick some lines, or zoom the map in and set Area to Map view.` : wide;
   $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm voxels.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
 }
-function limits() { const top = val('v-top'); return { level: Math.max(1, Math.round(val('v-level') * 255)), top, bottom: Math.max(top + 0.05, val('v-bottom')) }; }
+function limits() { const top = val('v-top'); return { level: Math.max(2, Math.round(val('v-level') * 255)), top, bottom: Math.max(top + 0.05, val('v-bottom')) }; }
 /** Instant part of a cut, done by the graphics card. */
 function cut() {
   if (!volume) return; const l = limits(), n = val('v-speck');
   site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked, photo: $('s-photo').checked && !$('s-photobox').hidden, photoOpacity: val('g-opacity') });
-  site.style({ level: (l.level - 1) / 254 - 1e-4, top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
+  byDepth = $('v-colour').value === 'depth' || ($('s-surface').checked && !$('s-points').checked);
+  site.style({ from: l.level, level: (l.level - 1) / 254 - 1e-4, tint: tint(l), deep: tint(l, true), top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
   site.seaStyle({ shape: $('m-shape').value, opacity: val('m-opacity'), nudge: val('m-nudge') });
   tell(l, n); refine(); overhead(); tellHow();
 }
 /** The satellite photo at 0 m, half as wide again as the site. Fetched once it is asked for. */
-let over = '', rise = false;
+let over = '';
 const overhead = latest(async () => {
   const can = !!volume && !!fit && !(isCut() && local), was = $('s-photobox').hidden; $('s-photobox').hidden = !can; if (can === was) cutSoon();
   if (!can || !$('s-photo').checked || view() !== 'site') return;
-  const { area: a, nx, ny, cell } = volume.info, [e, n, w, h] = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2, nx * cell * 1.5, ny * cell * 1.5], at = [[-1, 1], [1, 1], [-1, -1]].map(([x, y]) => fit.ll(e + x * w / 2, n + y * h / 2)), k = JSON.stringify([at, w, h]); if (over === k) { if (rise) site.view('over', true); rise = false; return; }
-  over = k; site.setPhoto(null); const p = await photoOver(...at); if (p) { site.setPhoto(p, w, h); if (rise) site.view('over', true); } else { over = ''; say('Could not load the satellite photo', true); } rise = false;
+  const { area: a, nx, ny, cell } = volume.info, [e, n, w, h] = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2, nx * cell * 1.5, ny * cell * 1.5], at = [[-1, 1], [1, 1], [-1, -1]].map(([x, y]) => fit.ll(e + x * w / 2, n + y * h / 2)), k = JSON.stringify([at, w, h]); if (over === k) return;
+  over = k; site.setPhoto(null); const p = await photoOver(...at); if (p) site.setPhoto(p, w, h); else { over = ''; say('Could not load the satellite photo', true); }
 });
 /** Slower part: which bodies are specks, and the surfaces. */
 let refined = '';
 const refine = latest(async () => {
-  const l = limits(), k = JSON.stringify([volume.key, volume.name, l]); if (refined !== k) refined = site.setBodies(await ask('bodies', l)) ? k : '';
-  if ($('s-surface').checked) { const q = `${JSON.stringify([volume.key, volume.name, limits()])} ${val('v-speck')}`; if (volume.meshKey !== q) { const m = await ask('surface', { ...limits(), speck: 2 ** val('v-speck') }); site.setSurface(m); volume.meshKey = q; } }
+  const l = limits(); await reach(l.level); const k = JSON.stringify([volume.key, volume.name, l]); if (refined !== k) refined = site.setBodies(await ask('bodies', l)) ? k : '';
+  const d = JSON.stringify([volume.key, volume.name, l.top, l.bottom]); if (spread.k !== d) { spread = { k: d, h: new Uint32Array(await ask('histogram', l)) }; paintKey(); }
+  if ($('s-surface').checked) { const q = `${JSON.stringify([volume.key, volume.name, l])} ${val('v-speck')}`; if (volume.meshKey !== q) { const m = await ask('surface', { ...l, speck: 2 ** val('v-speck') }); site.setSurface(m); volume.meshKey = q; } }
 });
 const cm = v => `${Math.round(v * 100)} cm`;
 function bar(palette, shift = t => t) { const c = document.createElement('canvas'); c.width = 256; c.height = 1; const g = c.getContext('2d'); for (let i = 0; i < 256; i++) { g.fillStyle = `rgb(${colour(palette, shift(i / 255)).map(Math.round)})`; g.fillRect(i, 0, 1, 1); } return c; }
@@ -634,14 +683,39 @@ function tell(l, n) {
   const photo = $('s-photo').checked && !$('s-photobox').hidden; $('g-more').hidden = $('g-credit').hidden = !photo;
   const seen = !$('s-seabox').hidden, on = seen && $('s-sea').checked; $('m-quick').hidden = !on; $('m-more').hidden = !seen; $('seakey').hidden = !on; if (on) paintSeaKey();
   const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, ${called(now)}` : volume.name;
-  const k = `${p} ${depth} ${depth ? `${l.top} ${l.bottom}` : ''}`; if (tell.k === k) return; tell.k = k;
-  const c = bar(palettes[p === 'grey' ? 'greyOnBlack' : p], onBlack);
-  const d = document.createElement('div'); d.innerHTML = depth ? `<span>${cm(l.top)}</span><span>below bed</span><span>${cm(l.bottom)}</span>` : '<span>Weaker</span><span>Stronger</span>'; $('key').replaceChildren(c, d);
+  paintKey();
 }
+// The colour bar. Its two ends set which strengths, or depths, the palette runs between. They hide nothing.
+// Until one is dragged it follows what is showing. Behind the bar is how much there is of each strength.
+let byDepth = false, spread = { k: '', h: null };
+const ENDS = [['c-low', 'v-c0', 'v-d0'], ['c-high', 'v-c1', 'v-d1']], DEEP = [-0.5, 4];
+const onBar = v => byDepth ? (v - DEEP[0]) / (DEEP[1] - DEEP[0]) : v;
+/** Where the palette starts and ends, as strength 0 to 1 or metres below the bed. */
+function tint(l = limits(), deep = byDepth) {
+  const set = ENDS.map(e => $(e[deep ? 2 : 1]).value), auto = deep ? [l.top, l.bottom] : [val('v-level'), 1], [a, b] = set.map((v, i) => v === '' ? auto[i] : +v), least = deep ? 0.1 : 0.02;
+  return set[0] === '' ? [Math.min(a, b - least), b] : [a, Math.max(b, a + least)];
+}
+function paintKey() {
+  const l = limits(), p = $('v-palette').value, pal = palettes[p === 'grey' ? 'greyOnBlack' : p], ends = tint(l), [a, b] = ends.map(onBar);
+  const c = $('ramp'), g = c.getContext('2d'), W = c.width, H = c.height, h = !byDepth && spread.h, most = h ? Math.log1p(h.slice(2).reduce((m, v) => Math.max(m, v), 1)) : 1; g.clearRect(0, 0, W, H);
+  for (let x = 0; x < W; x++) {
+    const t = x / (W - 1), n = h ? Math.log1p(h[Math.max(2, Math.round(t * 255))]) / most : 0;
+    g.fillStyle = `rgb(${colour(pal, onBlack(Math.min(1, Math.max(0, (t - a) / (b - a))))).map(Math.round)})`; g.fillRect(x, H - 8, 1, 8);
+    if (h) { g.globalAlpha = t < val('v-level') ? 0.15 : 0.6; g.fillRect(x, (H - 10) * (1 - n), 1, (H - 10) * n); g.globalAlpha = 1; }
+  }
+  const say = v => byDepth ? cm(v) : `${Math.round(v * 100)}%`; ENDS.forEach(([e], i) => { $(e).value = onBar(ends[i]); $(e).setAttribute('aria-valuetext', say(ends[i])); });
+  const [x, y, z] = $('ends').children; x.textContent = say(ends[0]); y.textContent = byDepth ? 'below bed' : 'strength'; z.textContent = say(ends[1]);
+}
+for (const [i, [end, ...to]] of ENDS.entries()) $(end).addEventListener('input', () => {
+  const other = +$(ENDS[1 - i][0]).value, v = i ? Math.max(+$(end).value, other + 0.03) : Math.min(+$(end).value, other - 0.03); $(to[+byDepth]).value = byDepth ? DEEP[0] + v * (DEEP[1] - DEEP[0]) : v; cutSoon();
+});
+$('c-fit').onclick = () => {
+  if (volume) cut(); const r = volume && site.inView(byDepth); if (!r) return say('Too few points on screen to fit the colours to');
+  ENDS.forEach((e, i) => { $(e[byDepth ? 2 : 1]).value = r[i]; }); cutSoon();
+};
+$('key').addEventListener('dblclick', () => { for (const [, ...to] of ENDS) $(to[+byDepth]).value = ''; cutSoon(); });
 const cutSoon = frameOnce(cut);
 for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-sea', 's-photo', 'g-opacity']) $(id).addEventListener('input', cutSoon);
-// Ticked by hand, the view moves back to take in the photo.
-$('s-photo').addEventListener('change', () => { rise = $('s-photo').checked; });
 $('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
 /** The current line as a curtain in the 3D. */
 const showFence = frameOnce(() => {
@@ -662,10 +736,10 @@ function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
     kind: k, info: i, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], post: !!f[9], cut: f[10] },
+    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], post: !!f[9], cut: f[10], rise: !!f[11] },
     colour: `Full colour is the 97th percentile of strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}. Below ${Math.round(val('floor') * 100)}% of that is hidden.`,
     area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
-    unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), speck: val('v-speck') && 2 ** val('v-speck'),
+    unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
     photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
 }
@@ -750,7 +824,7 @@ const openExample = attempt(async x => {
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
   // Its 3D comes ready made for the ground around the wreck, at its own settings.
   $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, filters: Object.fromEntries(Object.entries(x.settings).filter(([k]) => k.startsWith('f-'))) };
-  setAll({ ...x.settings, 'b-area': 'site' }); if (!saved) keepLevel = x.settings['v-level'];
+  setAll({ ...x.settings, 'b-area': 'site' }); nameWay(); if (!saved) keepLevel = x.settings['v-level'];
   openLines(x.start); say(''); stock.key = volumeKey();
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();

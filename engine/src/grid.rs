@@ -35,7 +35,7 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             sc.spawn(move || for i in jobs.iter().skip(w).step_by(n) { if tx.send((*i, flt.apply(&files[*i], hf))).is_err() { break; } });
         }
         drop(tx);
-        for (i, e) in rx { b.add_line(&files[i], &tracks[i], &e); }
+        for (i, e) in rx { b.add_line(i as u32, &files[i], &tracks[i], &e); }
     });
     let v = b.finish(&format!("{} channel; filters: {}", if hf { "high" } else { "low" }, flt.describe()))?;
     fs::write(format!("{out}.sbpv"), v.save())?;

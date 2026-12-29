@@ -8,7 +8,7 @@ const START = new THREE.Vector3(0, -0.45, -1.2);    // from the wearer's eyes
 const FIRST = 250e3, FEWEST = 40e3;                 // sounder points drawn at first, and at worst
 
 /** Puts `world` in a headset, if there is one. `changed` must be called when its points or settings change, with the point size if that was set. */
-export async function makeHeadset({ renderer, scene, camera, host, world, points, cloud, solids, uniforms, extent, onStart, onEnd }) {
+export async function makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids, uniforms, extent, onStart, onEnd }) {
   const can = m => navigator.xr.isSessionSupported(m).catch(() => false), augmented = await can('immersive-ar');
   if (!augmented && !await can('immersive-vr')) return null;
 
@@ -48,15 +48,17 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
     const at = new Uint32Array(n); let m = 0; for (let i = 0; i < n; i++) if (keep(i)) at[m++] = i;
     for (let i = m - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), t = at[i]; at[i] = at[j]; at[j] = t; } return at.slice(0, m);
   }
+  /** The same points as on screen, but in one batch. */
+  let mine = null; const drop = () => { if (mine) { points.remove(mine); mine.geometry.dispose(); mine = null; } };
   function sort() {
-    const v = points.geometry.getAttribute('v')?.array, body = points.geometry.getAttribute('body')?.array, c = cloud.geometry.getAttribute('position'), { level, range, speck } = uniforms, lv = level.value, { x: top, y: bottom } = range.value, sp = speck.value;
-    if (v) { const at = shuffled(v.length / 2, i => v[i * 2] > lv && v[i * 2 + 1] >= top && v[i * 2 + 1] <= bottom && !(body[i] > 0 && body[i] <= sp)); points.geometry.setIndex(new THREE.BufferAttribute(at, 1)); drawn.sounder = at.length; }
+    const c = cloud.geometry.getAttribute('position');
+    drop(); const p = gather(); for (const o of points.children) o.visible = false; mine = dots(p); points.add(mine); drawn.sounder = p.length / 4;
     if (c) { const at = shuffled(c.count, () => true); cloud.geometry.setIndex(new THREE.BufferAttribute(at, 1)); drawn.bed = at.length; }
   }
   const size = () => { let n = points.visible ? drawn.sounder : 0; if (cloud.visible) n += drawn.bed; return n; };
   function thin(s) {
     share = Math.min(1, Math.max(FEWEST / Math.max(FEWEST, size()), s));
-    points.geometry.setDrawRange(0, Math.ceil(drawn.sounder * share)); cloud.geometry.setDrawRange(0, Math.ceil(drawn.bed * share));
+    mine.geometry.setDrawRange(0, Math.ceil(drawn.sounder * share)); cloud.geometry.setDrawRange(0, Math.ceil(drawn.bed * share));
     uniforms.size.value = own * Math.min(1.5, share ** (-1 / 3));
   }
   let own = uniforms.size.value, plain = [], good = 0, late = 0, count = 0, before = 0, since = 0;
@@ -71,7 +73,7 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
   });
   ar.on('session-end', () => {
     on = false; for (const [o, m] of plain) { o.material.dispose(); o.material = m; } plain = [];
-    for (const p of [points, cloud]) { p.geometry.setIndex(null); p.geometry.setDrawRange(0, Infinity); }
+    drop(); cloud.geometry.setIndex(null); cloud.geometry.setDrawRange(0, Infinity);
     uniforms.size.value = own; uniforms.most.value = 60; scene.add(world); onEnd();
   });
 

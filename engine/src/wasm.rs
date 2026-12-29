@@ -5,7 +5,7 @@ use crate::{filter::Filters, raw, volume::*};
 use std::cell::RefCell;
 
 #[derive(Default)]
-struct State { file: Option<raw::RawFile>, build: Option<Builder>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
+struct State { file: Option<raw::RawFile>, build: Option<Builder>, parts: Vec<Part>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
     // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
     pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize,
     // Sound speed to use in place of the one in each raw file, m/s. 0 keeps the file's own.
@@ -23,7 +23,7 @@ fn bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> 
 unsafe fn take(p: *mut u8, n: usize) -> Vec<u8> { Vec::from_raw_parts(p, n, n) }
 unsafe fn nums(p: *mut u8, n: usize) -> Vec<f64> { take(p, n * 8).chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() }
 fn filters(v: &[f64]) -> Filters {
-    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, post: v[9] > 0.0, cut: v[10] }
+    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, post: v[9] > 0.0, cut: v[10], rise: v[11] > 0.0 }
 }
 
 #[no_mangle] pub extern "C" fn alloc(n: usize) -> *mut u8 { let b = vec![0u8; n].into_boxed_slice(); Box::into_raw(b) as *mut u8 }
@@ -62,7 +62,7 @@ fn filters(v: &[f64]) -> Filters {
 /// Part of the current file, from `a` to `b` as fractions of its length, `width` columns wide.
 /// Replies with one byte per pixel, row by row: 255 * ln(1 + strength) / ln(32768).
 #[no_mangle] pub unsafe extern "C" fn section(p: *mut u8, hf: u32, width: usize, a: f64, b: f64) -> u32 {
-    let v = nums(p, 11);
+    let v = nums(p, 12);
     run(|s| {
         let f = s.file.as_ref().ok_or("no file is open")?;
         let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
@@ -93,25 +93,56 @@ fn filters(v: &[f64]) -> Filters {
 #[no_mangle] pub unsafe extern "C" fn grid_begin(p: *mut u8) -> u32 {
     let v = nums(p, 10);
     run(|s| {
-        s.vol = None; s.at.clear(); s.build = None;
+        s.vol = None; s.at.clear(); s.build = None; s.parts.clear();
         s.build = Some(Builder::new(Spec { cell: v[0], dz: v[1], reach: v[2], from: v[3], to: v[4], area: [v[5], v[6], v[7], v[8]], pick: v[9] })?);
         Ok(vec![])
     })
 }
-#[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32) -> u32 {
-    let v = nums(p, 11);
+/// Adds the open file as line number `line`.
+#[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32, line: u32) -> u32 {
+    let v = nums(p, 12);
     run(|s| {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
         let t = raw::track(f);
-        if b.touches(&t) { b.add_line(f, &t, &filters(&v).apply(f, hf != 0)); }
+        if b.touches(&t) { b.add_line(line, f, &t, &filters(&v).apply(f, hf != 0)); }
         Ok(vec![])
     })
 }
-#[no_mangle] pub unsafe extern "C" fn grid_finish(p: *mut u8, hf: u32) -> u32 {
-    let v = nums(p, 11);
+fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut().ok_or("no volume has been started".into()) }
+/// How many columns have data in each row, as u32.
+#[no_mangle] pub extern "C" fn grid_rows() -> u32 { run(|s| Ok(bytes(&started(&mut s.build)?.rows(), u32::to_le_bytes))) }
+/// What the strip of rows from `a` to `b` needs from here.
+#[no_mangle] pub extern "C" fn grid_share(a: usize, b: usize) -> u32 { run(|s| Ok(started(&mut s.build)?.share(a, b))) }
+#[no_mangle] pub unsafe extern "C" fn grid_take(p: *mut u8, n: usize) -> u32 { let b = take(p, n); run(|s| { started(&mut s.build)?.take(&b)?; Ok(vec![]) }) }
+/// Call once everything has been taken. Replies with the range of strengths in the strip.
+#[no_mangle] pub extern "C" fn grid_spread(a: usize, b: usize) -> u32 { run(|s| { let g = started(&mut s.build)?; g.settle(); Ok(g.spread(a, b).write()) }) }
+/// The finished strip, given the ranges of all of them: its columns, their first returns, their voxels.
+#[no_mangle] pub unsafe extern "C" fn grid_fill(p: *mut u8, n: usize, a: usize, b: usize) -> u32 {
+    let all = take(p, n);
     run(|s| {
-        let b = s.build.take().ok_or("no volume has been started")?;
-        let v = b.finish(&format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
+        let v = s.build.take().ok_or("no volume has been started")?.fill(a, b, &Spread::read(&all)?)?;
+        let mut o = bytes(&v.cols, u32::to_le_bytes);
+        o.extend(bytes(&v.first, u32::to_le_bytes)); o.extend(v.vox);
+        s.split = v.cols.len();
+        Ok(o)
+    })
+}
+/// Hands over one strip, from the south, of `columns` columns.
+#[no_mangle] pub unsafe extern "C" fn grid_part(p: *mut u8, n: usize, columns: usize) -> u32 {
+    let b = take(p, n);
+    run(|s| {
+        let word = |i: usize| b[i * 4..].chunks_exact(4).take(columns).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+        if b.len() < columns * 8 { return Err("a part of the volume did not arrive whole".into()); }
+        s.parts.push(Part { cols: word(0), first: word(columns), vox: b[columns * 8..].to_vec() });
+        Ok(vec![])
+    })
+}
+/// Joins the strips handed over into the volume. Replies with its details as JSON.
+#[no_mangle] pub unsafe extern "C" fn grid_join(p: *mut u8, hf: u32, ranges: *mut u8, n: usize) -> u32 {
+    let (v, all) = (nums(p, 12), take(ranges, n));
+    run(|s| {
+        let (parts, spec) = (std::mem::take(&mut s.parts), s.build.take().ok_or("no volume has been started")?.spec);
+        let v = Volume::join(spec, parts, &Spread::read(&all)?, &format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
         let j = v.info.clone().into_bytes();
         s.vol = Some(v);
         Ok(j)
@@ -175,8 +206,9 @@ fn filters(v: &[f64]) -> Filters {
     run(|s| { s.vol = None; s.at.clear(); let v = Volume::load(&b)?; let j = v.info.clone().into_bytes(); s.vol = Some(v); Ok(j) })
 }
 #[no_mangle] pub extern "C" fn save() -> u32 { run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.save())) }
-#[no_mangle] pub extern "C" fn base(level: u32, buried: u32) -> u32 {
-    run(|s| { let (p, at) = s.vol.as_ref().ok_or("no volume yet")?.base(level as u8, buried as u8); s.at = at; Ok(bytes(&p, f32::to_le_bytes)) })
+/// Points with a strength in `from..to`, added to those already asked for unless `first` is set.
+#[no_mangle] pub extern "C" fn base(from: u32, to: u32, first: u32) -> u32 {
+    run(|s| { let (p, at) = s.vol.as_ref().ok_or("no volume yet")?.base(from as u8, to as u16); if first != 0 { s.at.clear(); } s.at.extend(at); Ok(bytes(&p, u16::to_le_bytes)) })
 }
 #[no_mangle] pub extern "C" fn bodies(level: u32, top: f64, bottom: f64) -> u32 {
     run(|s| Ok(s.vol.as_ref().ok_or("no volume yet")?.bodies(Cut { level: level as u8, top, bottom, speck: 0 }, &s.at)))
