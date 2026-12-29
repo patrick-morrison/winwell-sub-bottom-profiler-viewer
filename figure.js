@@ -23,7 +23,7 @@ export function drawSection(cv, s, o) {
   const show = { ends: true, scale: true, depths: true, ...o.show }, head = o.title || show.ends ? 36 : 14;
   const pad = o.bare ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58 * k, r: 14 * k, t: head * k, b: 14 * k }, w = W - pad.l - pad.r, h = H - pad.t - pad.b, long = o.b - o.a;
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  const frame = { ...pad, w, h, x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
+  const frame = { ...pad, w, h, names: [], x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
   const pw = Math.max(1, Math.round(w)), ph = Math.max(1, Math.round(h)), im = g.createImageData(pw, ph), px = new Uint32Array(im.data.buffer);
   const p = palettes[o.palette], ref = o.ref * 10 ** -o.gain, lut = new Uint32Array(256), blank = o.bare ? 0 : 0xffffffff, top = Math.max(ref, o.hide * 2);
   for (let i = 0; i < 256; i++) { const t = strength[i]; if (t < o.hide || !i) { lut[i] = blank; continue; } const [r, q, b] = colour(p, Math.min(1, (t - o.hide) / (top - o.hide))).map(Math.round); lut[i] = (255 << 24 | b << 16 | q << 8 | r) >>> 0; }
@@ -65,7 +65,7 @@ export function drawSection(cv, s, o) {
     g.strokeStyle = '#17202a'; g.lineWidth = 1.3 * k; g.beginPath(); g.moveTo(lx, ly); g.lineTo(x, y); g.stroke();
     g.fillStyle = '#17202a'; g.beginPath(); g.arc(x, y, 2.5 * k, 0, 7); g.fill();
     g.fillStyle = '#fff'; g.fillRect(lx - tw / 2, ly - 11 * k, tw, 22 * k); g.strokeRect(lx - tw / 2, ly - 11 * k, tw, 22 * k);
-    g.fillStyle = '#17202a'; g.fillText(l.text, lx, ly + k);
+    g.fillStyle = '#17202a'; g.fillText(l.text, lx, ly + k); frame.names.push({ key: l, x, y, box: [lx - tw / 2, ly - 11 * k, tw, 22 * k] });
   }
   return frame;
 }

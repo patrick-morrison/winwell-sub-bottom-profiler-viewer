@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=b0e04915">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b0e04915","./figure.js":"./figure.js?v=b0e04915","./site3d.js":"./site3d.js?v=b0e04915","./cuts.js":"./cuts.js?v=b0e04915","./methods.js":"./methods.js?v=b0e04915","./save.js":"./save.js?v=b0e04915","./photo.js":"./photo.js?v=b0e04915","./palettes.js":"./palettes.js?v=b0e04915"}}</script>
-<script type="module" src="app.js?v=b0e04915"></script>
+<link rel="stylesheet" href="style.css?v=b12e9715">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b12e9715","./figure.js":"./figure.js?v=b12e9715","./site3d.js":"./site3d.js?v=b12e9715","./cuts.js":"./cuts.js?v=b12e9715","./methods.js":"./methods.js?v=b12e9715","./save.js":"./save.js?v=b12e9715","./labels.js":"./labels.js?v=b12e9715","./photo.js":"./photo.js?v=b12e9715","./palettes.js":"./palettes.js?v=b12e9715"}}</script>
+<script type="module" src="app.js?v=b12e9715"></script>
 </head>
 <body data-view="start">
 <header>
@@ -39,8 +39,11 @@
     <input id="site" aria-label="Site name" value="Site name" spellcheck="false">
     <div id="summary"></div>
     <ul id="list"></ul>
+    <div class="side" id="labels" hidden><ul></ul><p>Right-click a section to add a label.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
+    <div class="side" id="figures" hidden><ul></ul><p>Figures you save are listed here, ready to open and change.</p><button id="newfigure">New figure</button></div>
     <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
-    <button id="savework" title="Saves your labels, measurements, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
+    <button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
+    <div class="group" id="sides" role="group" aria-label="Show in this panel"><button data-side="lines" aria-pressed="true">Lines</button><button data-side="labels" aria-pressed="false">Labels</button><button data-side="figures" aria-pressed="false">Figures</button></div>
   </aside>
   <section id="mapwrap">
     <div id="map"></div>
@@ -49,6 +52,7 @@
       <button id="m-cut" class="cutonly" aria-pressed="false" title="Drag across the map to cut a section there">Draw section</button>
       <label class="button" id="addsea" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile" accept=".txt,.xyz,.asc,.csv,.pts"></label>
       <label id="seabox" hidden><input type="checkbox" id="m-sea" checked> Multibeam</label>
+      <label id="namebox" title="The labels you put on the sections. Click one to go to its line." hidden><input type="checkbox" id="m-labels" checked> Labels</label>
       <label id="slicebox" hidden>Buried layer <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
       <label class="cutonly" id="zonebox" title="The UTM zone of your eastings and northings. The file does not say.">Zone <select id="zone"></select></label>
     </div>
@@ -74,7 +78,7 @@
   <div id="busy" role="status" hidden><i></i><span></span></div>
   <div id="bar">
     <fieldset><legend>Show</legend>
-      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label><label id="s-photobox" title="Satellite photo at 0 m, half as wide again as the site" hidden><input type="checkbox" id="s-photo"><span>Satellite</span></label>
+      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label><label id="s-photobox" title="Satellite photo at 0 m, half as wide again as the site" hidden><input type="checkbox" id="s-photo"><span>Satellite</span></label><label id="s-namebox" title="The labels you put on the sections. Click one to go to its line." hidden><input type="checkbox" id="s-labels" checked><span>Labels</span></label>
     </fieldset>
     <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="grey">Greyscale</option><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option></select></div>
     <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
@@ -141,18 +145,21 @@
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">
-  <button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copyll" title="Decimal degrees, WGS84, with depth">Copy lat, long<small id="m-ll"></small></button><button id="m-copyen" title="Metres, with depth">Copy east, north<small id="m-en"></small></button>
+  <button id="m-remove">Remove label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copyll" title="Decimal degrees, WGS84, with depth">Copy lat, long<small id="m-ll"></small></button><button id="m-copyen" title="Metres, with depth">Copy east, north<small id="m-en"></small></button>
 </div>
 <dialog id="save" aria-labelledby="save-head">
   <div id="save-stage"></div>
   <form>
     <div class="row"><h2 id="save-head">Save figure</h2><button type="button" id="save-close" aria-label="Close">×</button></div>
+    <div id="save-which" hidden><span>Editing</span><b></b><button type="button" id="save-copy" title="Leaves the saved figure as it is and makes another from it">Save as new</button></div>
+    <label>Name <input id="save-name" type="text" maxlength="80" autocomplete="off"></label>
     <label>Show <select id="save-kind"><option value="section">Section</option><option value="map">Map</option><option value="both">Map and section</option><option value="site">3D view</option></select></label>
     <label>Size <span><input id="save-w" type="number" min="4" max="60" step="0.5" required aria-label="Width, cm"> × <input id="save-h" type="number" min="3" max="60" step="0.5" required aria-label="Height, cm"> cm</span></label>
     <label>Resolution <select id="save-dpi"><option value="150">150 dpi, screen</option><option value="300" selected>300 dpi, print</option><option value="600">600 dpi, fine print</option></select></label>
     <label>Text size <span><input id="save-text" type="number" min="5" max="20" step="0.5" value="8" required> pt</span></label>
     <p id="save-px"></p>
     <hr>
+    <div class="row" id="save-line"><span>Line</span><b></b><button type="button" id="save-addline" title="Puts the line at the end of your title">Add to title</button></div>
     <label data-for="section">Title text <input id="save-title" type="text" maxlength="120" autocomplete="off"></label>
     <div id="save-ticks">
       <label data-for="section"><input type="checkbox" id="save-titled" checked> Show title</label>
@@ -162,6 +169,7 @@
       <label data-for="section"><input type="checkbox" id="save-ends" checked> Compass ends</label>
       <label data-for="section"><input type="checkbox" id="save-depths" checked> Depth lines</label>
       <label data-for="section"><input type="checkbox" id="save-labels" checked> Labels</label>
+      <label data-for="map site"><input type="checkbox" id="save-names" checked> <span>Map labels</span></label>
       <label data-for="section map"><input type="checkbox" id="save-measures" checked> Measurements</label>
       <label data-for="section"><input type="checkbox" id="save-bed" checked> Multibeam bed</label>
       <label data-for="map"><input type="checkbox" id="save-photo" checked> Satellite</label>

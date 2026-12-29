@@ -2,11 +2,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { palettes, colour } from './palettes.js';
+import { paintLabels } from './labels.js';
 
 /** Skips the darkest end of a palette, which would vanish against the background. */
 export const onBlack = t => 0.2 + 0.8 * t;
 
-export function makeSite(canvas, host) {
+export function makeSite(canvas, host, { names = () => [], drawn = () => {} } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(2, devicePixelRatio));
   renderer.xr.enabled = true;
@@ -199,6 +200,12 @@ export function makeSite(canvas, host) {
     for (const m of photoMats) { m.map = t; m.needsUpdate = true; } photo.visible = photoOn && !!t; draw();
   }
 
+  /** Where the labels are in a view w by h, leaving out any behind it. Each is { at: [east, north], d, text, key }. */
+  function spots(w, h) {
+    if (!info) return []; const [e, n] = middle(), v = new THREE.Vector3(); shift.updateWorldMatrix(true, false);
+    return names().map(q => { v.set(q.at[0] - e, -q.d, -(q.at[1] - n)).applyMatrix4(shift.matrixWorld).project(camera); return { x: (v.x + 1) * w / 2, y: (1 - v.y) * h / 2, text: q.text, key: q.key, seen: Math.abs(v.z) < 1 }; }).filter(q => q.seen);
+  }
+
   // The headset code is only fetched where there is a headset, once there is something to show in it.
   let headset = null, asked = false;
   async function wear() {
@@ -233,19 +240,23 @@ export function makeSite(canvas, host) {
       // The next move starts from what this one could keep up with.
       const ms = now - last, n = showing(), going = ms < 250; last = now; dirty = false;
       if (!going) { share = Math.min(1, quick / n); slow = 0; } else { slow = ms > 40 ? slow + 1 : 0; if (slow > 3 && share * n > 5e5) { share *= 0.6; quick = share * n; slow = 0; } else if (ms < 20) quick = Math.max(quick, Math.min(2e7, share * n * 1.15)); }
-      allot(share); renderer.render(scene, camera); scaleBar();
+      allot(share); renderer.render(scene, camera); scaleBar(); drawn();
     } else if (share < 1 && now - last > 200) { share = 1; allot(1); renderer.render(scene, camera); }
   });
   return {
-    get headset() { return headset; }, setVolume, addPoints, get counts() { return { shown: showing(), held: batches.reduce((a, b) => a + b.n, 0), share }; }, setBodies, setSurface, inView, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view,
+    get headset() { return headset; }, setVolume, addPoints, get counts() { return { shown: showing(), held: batches.reduce((a, b) => a + b.n, 0), share }; }, setBodies, setSurface, inView, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view, spots, draw,
     show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; photoOn = o.photo; photo.visible = o.photo && !!photoMats[0].map; for (const m of photoMats) m.opacity = o.photoOpacity; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.tint.value.set(...o.tint); from = o.from; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.deep}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); headset?.changed(o.size); },
+    /** Where the camera is, to come back to. */
+    get eye() { if (needView) view(); return { set, from: camera.position.toArray(), at: orbit.target.toArray() }; },
+    set eye(v) { if (v.set) return view(v.set); size(); needView = false; move = null; set = ''; orbit.target.set(...v.at); camera.position.set(...v.from); orbit.update(); draw(); },
     /** The view now, w by h pixels of page at k times that, on a canvas of its own. */
-    image({ w, h, k, scale, credit }) {
+    image({ w, h, k, scale, credit, labels }) {
       if (needView) view(); const eye = camera.position.clone(); orbit.update(); if (set && !move) { camera.position.copy(place(set, w, h).to); camera.lookAt(orbit.target); }
-       camera.near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60));
+      camera.near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60));
       const bg = scene.background, ratio = renderer.getPixelRatio(), was = renderer.getSize(new THREE.Vector2()), aspect = camera.aspect, px = uniforms.px.value, c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.round(w * k); c.height = Math.round(h * k);
       renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); renderer.render(scene, camera); g.drawImage(canvas, 0, 0, c.width, c.height);
+      if (labels) paintLabels(g, spots(w, h), w, h, k);
       const r = rulerFor(h); camera.position.copy(eye); camera.lookAt(orbit.target); scene.background = bg; renderer.setPixelRatio(ratio); renderer.setSize(was.x, was.y, false); camera.aspect = aspect; camera.updateProjectionMatrix(); uniforms.px.value = px; allot(share); renderer.render(scene, camera); draw();
       g.fillStyle = '#fff'; if (scale) { const x = c.width - 16 * k, y = c.height - 18 * k; g.fillRect(x - r.width * k, y, r.width * k, 2 * k); g.font = `${12 * k}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillText(r.text, x - r.width * k / 2, y - 6 * k); }
       if (credit) { g.font = `${8 * k}px system-ui, sans-serif`; g.textAlign = 'left'; g.fillText(credit, 12 * k, c.height - 12 * k); } return c;

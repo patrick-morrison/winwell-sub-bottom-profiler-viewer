@@ -13,11 +13,15 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 - **Innomar `.raw`**: sections, map and 3D.
 - **Innomar ASCII** (`X Y Z strength`): the same, from a grid or from exported lines. Grids get sections cut along and across them, and you can draw your own on the map.
 - **Multibeam** (`X Y Z` text, on the same grid as your lines): shown on the map, sections and 3D.
-- **Workspace `.json`**: labels, measurements and settings you saved earlier. Add it with the same survey files.
+- **Workspace `.json`**: labels, measurements, figures and settings you saved earlier. Add it with the same survey files.
+
+## Labels
+
+Right-click a section, or use **Label**, to name something. Labels show on the map and in 3D too. Turn them on or off there with **Labels**, or click one to go to its line. Right-click a label to change or remove it. They are all listed under **Labels** at the bottom of the side panel, where you can export them as CSV or GeoJSON.
 
 ## Saving figures
 
-**Save figure** makes a PNG of the map, a section, both together or the 3D view. Set the size in centimetres, the resolution, the text and what is shown.
+**Save figure** makes a PNG of the map, a section, both together or the 3D view. Set the size in centimetres, the resolution, the text and what is shown. Each one is then listed under **Figures** at the bottom of the side panel. Click it to change it later. The list is kept in the workspace.
 
 ## In a headset
 
