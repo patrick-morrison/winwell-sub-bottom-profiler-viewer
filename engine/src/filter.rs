@@ -1,5 +1,5 @@
 //! Signal filters, always applied in this order whatever order they are given in:
-//!   band > ringing > envelope > despike > median > stack > noise > post or rise, with cut > gain > agc
+//!   band > ringing > envelope > despike > median > stack > noise > rise, with cut > gain > agc
 use crate::raw::{add_shifted, envelope, RawFile};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,19 +21,14 @@ pub struct Filters {
     pub agc: f64,
     /// Take the middle value of this many neighbouring pings.
     pub median: usize,
-    /// Average over one cycle of the signal, then subtract most of the echo one cycle above.
-    pub post: bool,
-    /// Drop everything weaker than this share of full scale. With `post` that is judged on the average over
-    /// one cycle, before the echo above is subtracted.
+    /// Drop everything weaker than this share of full scale. With `rise` that is judged on the echo itself,
+    /// before the one above is subtracted.
     pub cut: f64,
-    /// Keep only how much the echo strengthens with depth, like ISE's Algo1P. Used in place of `post`.
+    /// Keep only how much the echo strengthens with depth, like ISE's Algo 1P.
     pub rise: bool,
 }
 /// The strongest value a file can hold.
 const FULL: f64 = 32768.0;
-/// How much of the echo above `post` subtracts. This and the windows were fitted to ISE's own
-/// exports (Envelope + Post, thresholds at 5) of five lines.
-const POST: f32 = 0.8;
 
 pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
         --band 5-15     keep only these frequencies, kHz
@@ -41,8 +36,7 @@ pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
         --despike 4     drop one-ping spikes this many times stronger than their neighbours
         --stack 5       average this many neighbouring pings
         --median 3      take the middle value of this many neighbouring pings
-        --post          sharpen layers, like ISE's Envelope + Post
-        --rise          show the tops of layers, where the echo strengthens, like ISE's Algo1P
+        --rise          sharpen layers: keep only how much the echo strengthens with depth, like ISE's Algo 1P
         --cut 5         drop everything under this percentage of full scale
         --noise 1.5     subtract this many times the background noise
         --gain 6        extra gain with depth, dB per metre
@@ -60,7 +54,7 @@ impl Filters {
             }
             "--ringing" => self.ringing = n(val()?)? as usize, "--stack" => self.stack = n(val()?)? as usize,
             "--despike" => self.despike = n(val()?)?, "--noise" => self.noise = n(val()?)?,
-            "--median" => self.median = n(val()?)? as usize, "--post" => self.post = true, "--rise" => self.rise = true, "--cut" => self.cut = n(val()?)? / 100.0,
+            "--median" => self.median = n(val()?)? as usize, "--rise" => self.rise = true, "--cut" => self.cut = n(val()?)? / 100.0,
             "--gain" => self.gain = n(val()?)?, "--agc" => self.agc = n(val()?)?,
             _ => return Ok(false),
         }
@@ -73,7 +67,7 @@ impl Filters {
         if self.despike > 0.0 { v.push(format!("despike {}", self.despike)); }
         if self.stack > 1 { v.push(format!("stack {}", self.stack)); }
         if self.median > 1 { v.push(format!("median {}", self.median)); }
-        if self.rise { v.push("layer tops".into()); } else if self.post { v.push("post-filter".into()); }
+        if self.rise { v.push("sharpened".into()); }
         if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
         if self.noise > 0.0 { v.push(format!("noise {}", self.noise)); }
         if self.gain > 0.0 { v.push(format!("gain {} dB/m", self.gain)); }
@@ -124,25 +118,22 @@ impl Filters {
         // Too few samples in a cycle of the high channel for this to mean anything.
         let cycle = (f.sample_rate / if hf { f.hf_hz } else { f.lf_hz } as f64).round() as isize;
         let fits = (3..200).contains(&cycle);
-        let (post, rise) = (self.post && !self.rise && fits, self.rise && fits);
-        if post || rise || self.cut > 0.0 {
-            let (floor, up) = ((self.cut * FULL) as f32, cycle / 2);
+        let rise = self.rise && fits;
+        if rise || self.cut > 0.0 {
+            let floor = (self.cut * FULL) as f32;
+            // Fitted to five section exports from ISE and checked on eight others. A layer lands where ISE
+            // puts it, a few samples under the spot where the echo starts to rise.
+            let of = |sevenths: isize| (cycle * sevenths + 3) / 7;
+            let (w, lag, at) = (of(3), of(6), of(1));
             for p in &mut e {
                 let mut c = vec![0f64; ns + 1];
                 for k in 0..ns { c[k + 1] = c[k] + p[k] as f64; }
                 let mean = |a: isize, b: isize| { let (a, b) = (a.clamp(0, ns as isize) as usize, b.clamp(0, ns as isize) as usize); if b > a { ((c[b] - c[a]) / (b - a) as f64) as f32 } else { 0.0 } };
                 for k in 0..ns as isize {
-                    let v = &mut p[k as usize];
-                    if rise {
-                        // Fitted to one ping that ISE had exported with Envelope + Algo1P.
-                        let (w, on) = ((cycle * 5 + 3) / 7, (cycle * 3 + 3) / 7);
-                        let at = |c: isize| mean(c - w / 2, c - w / 2 + w);
-                        let s = at(k + on);
-                        *v = if s < floor { 0.0 } else { (s - at(k + on - w)).max(0.0) };
-                        continue;
-                    }
-                    let s = if post { mean(k - up, k - up + cycle) } else { *v };
-                    *v = if s < floor { 0.0 } else if post { (s - POST * mean(k - up - 1 - cycle * 4 / 7, k - up - 1)).max(0.0) } else { s };
+                    let (v, a) = (&mut p[k as usize], k - at - w / 2);
+                    let s = if rise { mean(a, a + w) } else { *v };
+                    // Nothing lies above the first samples to compare them with.
+                    *v = if s < floor || rise && a < lag { 0.0 } else if rise { (s - mean(a - lag, a - lag + w)).max(0.0) } else { s };
                 }
             }
         }
@@ -229,21 +220,17 @@ mod tests {
     }
 
     #[test]
-    fn median_post_and_cut() {
+    fn median_rise_and_cut() {
         let spike = file(|i, k| tone(10.0, k) * if i == 5 { 6.0 } else { 1.0 }, 11);
         assert!((Filters { median: 3, ..Default::default() }.apply(&spike, false)[5][150] - 5000.0).abs() < 300.0);
         // Noise is judged before the cut, which would otherwise leave none to judge.
         let hum = file(|_, k| tone(10.0, k) * if k > 200 { 0.5 } else { 1.0 }, 1);
         let quiet = |noise| Filters { cut: 0.1, noise, ..Default::default() }.apply(&hum, false)[0][100];
         assert!(quiet(1.0) < quiet(0.0) - 2000.0);
-        // A steady level goes, and a step in strength stays where it is.
-        let step = Filters { post: true, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if k > 200 { 2.0 } else { 0.4 }, 1), false);
-        let top = (100..300).max_by(|a, b| step[0][*a].total_cmp(&step[0][*b])).unwrap();
-        assert!(top.abs_diff(204) < 4 && step[0][150] < 0.25 * 2000.0 && step[0][280] < 0.25 * 10_000.0, "{top} {} {}", step[0][150], step[0][280]);
         // What strengthens shows where it does so, and what holds steady or weakens does not.
         let rise = Filters { rise: true, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if (150..250).contains(&k) { 2.0 } else { 0.4 }, 1), false);
         let top = (50..350).max_by(|a, b| rise[0][*a].total_cmp(&rise[0][*b])).unwrap();
-        assert!(top.abs_diff(150) < 4 && rise[0][150] > 4000.0 && rise[0][200] < 800.0 && rise[0][250] < 800.0, "{top} {} {}", rise[0][200], rise[0][250]);
+        assert!((151..156).contains(&top) && rise[0][top] > 4000.0 && rise[0][..8].iter().all(|v| *v == 0.0) && rise[0][200] < 800.0 && rise[0][250] < 800.0, "{top} {} {}", rise[0][200], rise[0][250]);
         let weak = Filters { cut: 0.05, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if k > 200 { 0.2 } else { 1.0 }, 1), false);
         assert!(weak[0][300] == 0.0 && weak[0][100] > 4500.0);
     }

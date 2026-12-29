@@ -23,7 +23,7 @@ fn bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> 
 unsafe fn take(p: *mut u8, n: usize) -> Vec<u8> { Vec::from_raw_parts(p, n, n) }
 unsafe fn nums(p: *mut u8, n: usize) -> Vec<f64> { take(p, n * 8).chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() }
 fn filters(v: &[f64]) -> Filters {
-    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, post: v[9] > 0.0, cut: v[10], rise: v[11] > 0.0 }
+    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, rise: v[9] > 0.0, cut: v[10] }
 }
 
 #[no_mangle] pub extern "C" fn alloc(n: usize) -> *mut u8 { let b = vec![0u8; n].into_boxed_slice(); Box::into_raw(b) as *mut u8 }
@@ -62,7 +62,7 @@ fn filters(v: &[f64]) -> Filters {
 /// Part of the current file, from `a` to `b` as fractions of its length, `width` columns wide.
 /// Replies with one byte per pixel, row by row: 255 * ln(1 + strength) / ln(32768).
 #[no_mangle] pub unsafe extern "C" fn section(p: *mut u8, hf: u32, width: usize, a: f64, b: f64) -> u32 {
-    let v = nums(p, 12);
+    let v = nums(p, 11);
     run(|s| {
         let f = s.file.as_ref().ok_or("no file is open")?;
         let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
@@ -100,7 +100,7 @@ fn filters(v: &[f64]) -> Filters {
 }
 /// Adds the open file as line number `line`.
 #[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32, line: u32) -> u32 {
-    let v = nums(p, 12);
+    let v = nums(p, 11);
     run(|s| {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
         let t = raw::track(f);
@@ -139,7 +139,7 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
 }
 /// Joins the strips handed over into the volume. Replies with its details as JSON.
 #[no_mangle] pub unsafe extern "C" fn grid_join(p: *mut u8, hf: u32, ranges: *mut u8, n: usize) -> u32 {
-    let (v, all) = (nums(p, 12), take(ranges, n));
+    let (v, all) = (nums(p, 11), take(ranges, n));
     run(|s| {
         let (parts, spec) = (std::mem::take(&mut s.parts), s.build.take().ok_or("no volume has been started")?.spec);
         let v = Volume::join(spec, parts, &Spread::read(&all)?, &format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;

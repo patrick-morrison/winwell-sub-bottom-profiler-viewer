@@ -1,9 +1,10 @@
 import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
-import { drawSection, reference, relief, heights, ruler, strength, nice, metres } from './figure.js';
+import { drawSection, reference, relief, heights, strength, metres } from './figure.js';
 import { makeSite, onBlack } from './site3d.js';
 import { palettes, colour } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
 import { methods } from './methods.js';
+import { makeSaver } from './save.js';
 import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
@@ -36,7 +37,7 @@ const lines = [];
 let now = null, frame = null, home = null, tool = '', draft = null;
 let map = null, fit = null, crossMap = null, spans = [];
 let sea = false, seaMap = null, lift = 0;
-let volume = null, site = null, wantBuild = false, stock = null, everything = false, example = '', saved = null, listed = null;
+let volume = null, site = null, wantBuild = false, stock = null, example = '', saved = null, listed = null;
 const siteName = () => $('site').value.trim() || 'Site';
 /** Import settings. 0 leaves it to the file. */
 const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0 }, LIMITS = { sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
@@ -47,8 +48,8 @@ async function tune(t) {
 }
 function showTuned() { for (const e of all('[data-tune]')) { const v = tuned[e.dataset.tune]; if (e !== document.activeElement || e.tagName === 'SELECT') e.value = e.tagName === 'SELECT' ? v : v || ''; } }
 // These need the low channel. The high one lies outside the band, and has too few samples in a cycle for the others.
-const LOW = ['f-band', 'f-post', 'f-rise'], low = id => $(id).checked && !val('hf');
-const filters = () => [low('f-band') ? tuned.low : 0, low('f-band') ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), low('f-post') ? 1 : 0, val('f-cut') / 100, low('f-rise') ? 1 : 0];
+const LOW = ['f-band', 'f-rise'], low = id => $(id).checked && !val('hf');
+const filters = () => [low('f-band') ? tuned.low : 0, low('f-band') ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), low('f-rise') ? 1 : 0, val('f-cut') / 100];
 const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
@@ -216,7 +217,7 @@ function pump() {
   for (const w of pool) {
     if (w.busy) continue;
     let best = null, d = Infinity;
-    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (everything || !l.file?.url || k < 5)) { best = l; d = k; } });
+    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (!l.file?.url || k < 5)) { best = l; d = k; } });
     if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
     const l = best, cols = Math.min(1200, l.pings), i = l.cut && volume.info; l.asked = key; w.busy = true;
     (i ? ask('cut', { ...l.cut, width: cols }) : w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols }))
@@ -268,18 +269,18 @@ for (const [id, k] of [['from', 0], ['to', 1]]) $(id).addEventListener('input', 
   if (now.crop) now.crop[k ? 'to' : 'from'] = v; else home[k] = v; paint(); showFence();
 });
 // Every filter, switched off. Files open like this, so that Hide weak can bring back their points.
-const OFF = { 'f-band': false, 'f-ring': false, 'f-spike': false, 'f-median': 1, 'f-stack': 1, 'f-post': false, 'f-rise': false, 'f-cut': 0, 'f-noise': 0, 'f-agc': 0 }, STEPS = Object.keys(OFF);
+const OFF = { 'f-band': false, 'f-ring': false, 'f-spike': false, 'f-median': 1, 'f-stack': 1, 'f-rise': false, 'f-cut': 0, 'f-noise': 0, 'f-agc': 0 }, STEPS = Object.keys(OFF);
 // Presets: the closest match to the original ISE grid of the James Matthews, and Figure 13 of the Four Barges report.
 const WAYS = {
-  none: {}, matthews: { 'f-median': 3, 'f-cut': 1, 'b-cell': 0.15, 'b-reach': 0.3 },
-  report: { 'f-band': true, 'f-median': 3, 'f-post': true, 'f-cut': 5, 'b-cell': 0.1, 'b-reach': 0.6 },
+  none: {}, matthews: { 'f-median': 3, 'f-cut': 1, 'b-cell': 0.15, 'b-reach': 0.3, 'v-stretch': 8 },
+  report: { 'f-band': true, 'f-median': 3, 'f-rise': true, 'f-cut': 5, 'b-cell': 0.1, 'b-reach': 0.6, 'v-stretch': 3 },
 };
 const startWay = () => stock ? 'report' : 'none', held = id => $(id).type === 'checkbox' ? $(id).checked : +$(id).value;
-/** Every setting of one preset. The report left the post-filter out at Applecross. */
-const wayOf = k => ({ ...OFF, ...WAYS[k], ...(k === 'report' && stock?.filters) });
+/** Every setting of one preset. */
+const wayOf = k => ({ ...OFF, ...WAYS[k] });
 function setWay(way) {
   for (const [k, v] of Object.entries(wayOf(way))) { const e = $(k); if (e.type === 'checkbox') e.checked = v; else e.value = v; }
-  for (const k of STEPS) $(k).dispatchEvent(new Event('input'));
+  for (const k of STEPS) $(k).dispatchEvent(new Event('input')); cutSoon();
 }
 $('f-way').onchange = () => { chosen = false; setWay($('f-way').value); };
 const nameWay = () => { $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').selectedOptions[0].textContent}` : ''; };
@@ -365,11 +366,17 @@ function place(l, m) {
   const p = l.path, s = m * p.at(-1)[0] / l.length; let i = 1; while (i < p.length - 1 && p[i][0] < s) i++;
   const [a, b] = [p[i - 1], p[i]], t = b[0] > a[0] ? Math.max(0, Math.min(1, (s - a[0]) / (b[0] - a[0]))) : 0; const mix = (u, v) => u + t * (v - u), f = l.fixes[i - 1], g = l.fixes[i]; return [mix(a[1], b[1]), mix(a[2], b[2]), mix(f[1], g[1]), mix(f[2], g[2])];
 }
-function saveFigure(l) { return new Promise(done => { const c = document.createElement('canvas'), o = options(l, 2); c.width = 2400; c.height = 1100; drawSection(c, sharp(l, o), o); c.toBlob(b => { download(URL.createObjectURL(b), `${slug(siteName())}_${slug(l.run)}.png`); done(); }); }); }
-$('savefig').onclick = () => { if (now?.image) saveFigure(now); };
-$('saveall').onclick = attempt(async () => {
-  const on = lines.filter(l => l.on); $('saveall').disabled = everything = true; pump();
-  try { for (const [i, l] of on.entries()) { say(`Saving figure ${i + 1} of ${on.length}`); for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (l.image) await saveFigure(l); await new Promise(r => setTimeout(r, 150)); } say(`Saved ${on.length} figures`); } finally { $('saveall').disabled = everything = false; }
+/** One line as it is on screen, with as many columns as the figure has room for. */
+async function forFigure(k, wide) {
+  const l = now; for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (!l.image) throw new Error('This line is not ready yet');
+  const o = options(l, k); let image = sharp(l, o); const cols = Math.min(8000, wide, Math.round(l.pings * (o.b - o.a) / l.length));
+  if (!l.cut && cols > image.cols * (o.b - o.a) / (image.b - image.a)) image = { cols, rows: l.samples, dz: l.dz, skip: l.zero, a: o.a, b: o.b, img: new Uint8Array(await (pool.find(q => !q.busy) || pool[0]).ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols, a: o.a / l.length, b: o.b / l.length })) };
+  return { image, options: o };
+}
+$('save-open').onclick = makeSaver({
+  map: () => map, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, ruleText, spans: () => spans, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
+  hasPhoto: () => map?.getLayoutProperty('photo', 'visibility') !== 'none', hasSea: () => !!seaMap, photoIn3D: () => !$('g-credit').hidden,
+  name: kind => `${slug(siteName())}_${{ section: slug(now?.run || ''), map: 'map', both: `map_${slug(now?.run || '')}`, site: '3d' }[kind]}.png`,
 });
 
 // ---- workspace ----------------------------------------------------------
@@ -400,8 +407,8 @@ async function applyWorkspace() {
   }
   if (!hit) throw new Error('That workspace belongs to other lines');
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
-  // Workspaces from before these filters existed keep the look they were saved with.
-  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-post': false, 'f-cut': 0 }), ...w.settings }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
+  // Workspaces from before these filters existed keep the look they were saved with. Sharpening was once two filters.
+  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null;
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
@@ -470,17 +477,6 @@ function paintRules(extra) {
 }
 function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
 $('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
-$('savemap').onclick = () => {
-  if (!map) return; map.once('render', () => {
-    const s = map.getCanvas(), c = document.createElement('canvas'), k = devicePixelRatio; c.width = s.width; c.height = s.height; const g = c.getContext('2d'); g.drawImage(s, 0, 0);
-    const px = q => { const p = map.project(q); return [p.x * k, p.y * k]; }; for (const r of spans) ruler(g, k, px(r[0]), px(r[1]), ruleText(r));
-    const h = map.getContainer().clientHeight / 2, per = map.unproject([0, h]).distanceTo(map.unproject([100, h])) / 100 / k, bar = nice(c.width / 6 * per), w = bar / per, x = 24 * k, b = c.height - 24 * k;
-    g.fillStyle = '#fff'; g.fillRect(x - 10 * k, b - 26 * k, w + 20 * k, 36 * k); g.strokeStyle = g.fillStyle = '#17202a'; g.lineWidth = 2 * k; g.beginPath(); g.moveTo(x, b); g.lineTo(x + w, b); g.stroke(); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText(metres(bar), x + w / 2, b - 8 * k);
-    g.save(); g.translate(c.width - 34 * k, 44 * k); g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 20 * k, 0, 7); g.fill(); g.rotate(-map.getBearing() * Math.PI / 180); g.fillStyle = '#17202a'; g.beginPath(); g.moveTo(0, -14 * k); g.lineTo(6 * k, 2 * k); g.lineTo(-6 * k, 2 * k); g.fill(); g.fillText('N', 0, 14 * k); g.restore();
-    g.font = `${10 * k}px system-ui`; g.textAlign = 'right'; g.fillStyle = '#fff'; g.fillText(CREDIT, c.width - 8 * k, c.height - 8 * k);
-    c.toBlob(o => download(URL.createObjectURL(o), `${slug(siteName())}_map.png`));
-  }); map.triggerRepaint();
-};
 /** Lays a picture over an area given as east and north corners. */
 function overlay(id, picture, e, before) {
   const url = picture.toDataURL(), coordinates = [[e[0], e[3]], [e[2], e[3]], [e[2], e[1]], [e[0], e[1]]].map(q => fit.ll(...q));
@@ -623,7 +619,7 @@ async function setVolume(info, name, source, key, again) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
-  weak = 256; hist = new Uint32Array(await ask('histogram', { top: -0.5, bottom: 4 })); refined = ''; full = false;
+  weak = 256; hist = new Uint32Array(await ask('histogram', { top: DEEP[0], bottom: DEEP[1] })); refined = ''; full = false;
   if (fresh) chosen = false;
   const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0; for (let i = 1; i < 256; i++) sum += b[i];
   lost = own && $('f-way').value !== 'none' && sum ? b[1] / sum : 0; $('lost').hidden = lost < 0.5; $('lost').textContent = `These filters leave ${Math.floor(lost * 100)}% of the readings below the bed too weak to draw, even with Hide weak at its lowest. Unprocessed keeps the most.`;
@@ -642,6 +638,8 @@ $('v-level').addEventListener('input', () => { chosen = true; matchWeak(); });
 $('floor').addEventListener('input', () => { $('v-level').value = $('floor').value; $('v-level').dispatchEvent(new Event('input')); });
 for (const id of ['floor', 'v-level']) $(id).addEventListener('change', () => { if (lost >= 0.5 && val('v-level') < 0.02) say(`The filters hide ${Math.floor(lost * 100)}%`); });
 // Every point can be drawn. They are fetched strongest first, down to where Hide weak is set, and further as it is lowered.
+/** Depths below the bed that can be shown, m, as far as the From and To sliders go. */
+const DEEP = [-1, 4];
 let hist = null, weak = 256, full = false, reaching = Promise.resolve();
 const BATCH = 8e6, millions = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
 const reach = level => reaching = reaching.catch(() => {}).then(async () => {
@@ -688,7 +686,7 @@ const refine = latest(async () => {
 const cm = v => `${Math.round(v * 100)} cm`;
 function bar(palette, shift = t => t) { const c = document.createElement('canvas'); c.width = 256; c.height = 1; const g = c.getContext('2d'); for (let i = 0; i < 256; i++) { g.fillStyle = `rgb(${colour(palette, shift(i / 255)).map(Math.round)})`; g.fillRect(i, 0, 1, 1); } return c; }
 function paintSeaKey() {
-  const p = $('m-palette').value, k = `${p} ${volume.seaRange}`; if (paintSeaKey.k === k) return; paintSeaKey.k = k;
+  if (!volume.seaRange) return; const p = $('m-palette').value, k = `${p} ${volume.seaRange}`; if (paintSeaKey.k === k) return; paintSeaKey.k = k;
   const d = document.createElement('div'); d.append(...[`${volume.seaRange[0].toFixed(1)} m`, 'Multibeam', `${volume.seaRange[1].toFixed(1)} m`].map(t => Object.assign(document.createElement('span'), { textContent: t }))); $('seakey').replaceChildren(bar(palettes[p === 'grey' ? 'greyOnBlack' : p]), d);
 }
 function tell(l, n) {
@@ -702,7 +700,7 @@ function tell(l, n) {
 // The colour bar. Its two ends set which strengths, or depths, the palette runs between. They hide nothing.
 // Until one is dragged it follows what is showing. Behind the bar is how much there is of each strength.
 let byDepth = false, spread = { k: '', h: null };
-const ENDS = [['c-low', 'v-c0', 'v-d0'], ['c-high', 'v-c1', 'v-d1']], DEEP = [-0.5, 4];
+const ENDS = [['c-low', 'v-c0', 'v-d0'], ['c-high', 'v-c1', 'v-d1']];
 const onBar = v => byDepth ? (v - DEEP[0]) / (DEEP[1] - DEEP[0]) : v;
 /** Where the palette starts and ends, as strength 0 to 1 or metres below the bed. */
 function tint(l = limits(), deep = byDepth) {
@@ -732,12 +730,11 @@ const cutSoon = frameOnce(cut);
 for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-sea', 's-photo', 'g-opacity']) $(id).addEventListener('input', cutSoon);
 $('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
 /** The current line as a curtain in the 3D. */
-const showFence = frameOnce(() => {
+const putFence = () => {
   if (!site || !sectioned() || !$('s-fence').checked || !now?.image || !home || view() !== 'site') return;
   const c = document.createElement('canvas'); c.width = now.image.cols; c.height = 400; const o = options(now, 1, true); drawSection(c, now.image, o); site.setFence(now.path, c, o.from, o.to); $('volname').textContent = `${volume.name}, ${called(now)}`;
-});
+}, showFence = frameOnce(putFence);
 $('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclick = () => site?.view('side', true); $('v-reset').onclick = () => site?.view('home', true);
-$('v-image').onclick = () => download(site.image($('g-credit').hidden ? '' : CREDIT), `${slug(volume.name)}_3d.png`);
 $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob([await ask('save')])), `${slug(volume.name)}.sbpv`));
 
 // ---- processing ------------------------------------------------------------
@@ -747,7 +744,7 @@ function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
     kind: k, info: i, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], post: !!f[9], cut: f[10], rise: !!f[11] },
+    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10] },
     way: $('f-way').value, colour: `Full colour is the 97th percentile of the line's strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}, or twice the weakest shown if that is higher. Echoes under ${Math.round(val('v-level') * 100)}% on the 3D's strength scale are hidden.`,
     area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
     unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
@@ -834,7 +831,7 @@ const openExample = attempt(async x => {
   const list = await r.json(); await tune(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
   // Its 3D comes ready made for the ground around the wreck, at its own settings.
-  $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, filters: Object.fromEntries(Object.entries(x.settings).filter(([k]) => k.startsWith('f-'))) };
+  $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view };
   setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level'];
   openLines(x.start); say(''); stock.key = volumeKey();
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });

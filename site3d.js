@@ -73,13 +73,19 @@ export function makeSite(canvas, host) {
   const span = () => Math.max(info.nx, info.ny) * info.cell;
   /** A chosen opening view, { from, at, aspect }, used in place of the usual one. */
   let own = null; const setHome = v => { own = v; };
-  function view(where = 'home', smooth = false) {
-    size(); const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) { needView = true; return; }
-    needView = false; const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d] }[where]), at = new THREE.Vector3();
+  /** Which of the set views the camera is still in, or '' once it has been moved by hand. */
+  let set = ''; orbit.addEventListener('start', () => { set = ''; });
+  function place(where, w, h) {
+    const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d] }[where]), at = new THREE.Vector3();
     // With the photo on, both it and the bed below are in sight.
     const up = shift.position.y * stretch.scale.y; if (photo.visible && where === 'top') to.y = Math.max(to.y, up + d);
     // Step back on a narrower window so the same width still fits.
     if (where === 'home' && own) { at.set(...own.at); to.set(...own.from).sub(at).multiplyScalar(Math.max(1, own.aspect / (w / h))).add(at); }
+    return { to, at };
+  }
+  function view(where = 'home', smooth = false) {
+    size(); const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) { needView = true; return; }
+    needView = false; set = where; const { to, at } = place(where, w, h);
     if (smooth) move = { t: performance.now(), a: camera.position.clone(), b: to, c: orbit.target.clone(), d: at }; else { move = null; orbit.target.copy(at); camera.position.copy(to); orbit.update(); } draw();
   }
   function setVolume(i, bedDepth) {
@@ -203,13 +209,14 @@ export function makeSite(canvas, host) {
   }
 
   // A plain scale bar, true on the riverbed at the middle of the view.
-  const rule = host.querySelector('#scale'); let ruleNow = null;
-  function scaleBar() {
+  const rule = host.querySelector('#scale');
+  /** A round length and its width in pixels, for a view this many pixels high. */
+  function rulerFor(high) {
     const away = camera.position.distanceTo(orbit.target), down = (camera.position.y - orbit.target.y) / away, bed = (camera.position.y - 0.5 * stretch.scale.y) / down;
-    const m = 2 * (down > 0.2 && bed > away * 0.5 && bed < away * 2 ? bed : away) * Math.tan(camera.fov * Math.PI / 360) / canvas.clientHeight, most = 130 * m, p = 10 ** Math.floor(Math.log10(most)), n = [5, 2, 1].find(k => k * p <= most) * p;
-    ruleNow = { width: n / m, text: n < 1 ? `${Math.round(n * 100)} cm` : `${n} m` };
-    rule.hidden = false; rule.firstChild.textContent = ruleNow.text; rule.lastChild.style.width = `${ruleNow.width}px`;
+    const m = 2 * (down > 0.2 && bed > away * 0.5 && bed < away * 2 ? bed : away) * Math.tan(camera.fov * Math.PI / 360) / high, most = 130 * m, p = 10 ** Math.floor(Math.log10(most)), n = [5, 2, 1].find(k => k * p <= most) * p;
+    return { width: n / m, text: n < 1 ? `${Math.round(n * 100)} cm` : `${n} m` };
   }
+  function scaleBar() { const r = rulerFor(canvas.clientHeight); rule.hidden = false; rule.firstChild.textContent = r.text; rule.lastChild.style.width = `${r.width}px`; }
 
   function size() { const w = canvas.clientWidth, h = canvas.clientHeight, k = renderer.getPixelRatio(); if (!w || !h || renderer.xr.isPresenting) return; if (canvas.width !== Math.floor(w * k) || canvas.height !== Math.floor(h * k)) renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); draw(); uniforms.px.value = h * renderer.getPixelRatio(); }
   new ResizeObserver(() => { size(); if (needView && info) view(); }).observe(canvas);
@@ -233,8 +240,15 @@ export function makeSite(canvas, host) {
     get headset() { return headset; }, setVolume, addPoints, get counts() { return { shown: showing(), held: batches.reduce((a, b) => a + b.n, 0), share }; }, setBodies, setSurface, inView, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view,
     show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; photoOn = o.photo; photo.visible = o.photo && !!photoMats[0].map; for (const m of photoMats) m.opacity = o.photoOpacity; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.tint.value.set(...o.tint); from = o.from; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.deep}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); headset?.changed(o.size); },
-    image(credit) { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); allot(1); renderer.render(scene, camera); 
-      const c = document.createElement('canvas'), g = c.getContext('2d'), k = renderer.getPixelRatio(); c.width = canvas.width; c.height = canvas.height; g.drawImage(canvas, 0, 0); scene.background = bg; draw();
-      scaleBar(); const x = c.width - 16 * k, y = c.height - 18 * k, w = ruleNow.width * k; g.fillStyle = '#fff'; g.fillRect(x - w, y, w, 2 * k); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.fillText(ruleNow.text, x - w / 2, y - 6 * k); if (credit) { g.font = `${10 * k}px system-ui`; g.textAlign = 'left'; g.fillText(credit, 16 * k, c.height - 16 * k); } return c.toDataURL('image/png'); },
+    /** The view now, w by h pixels of page at k times that, on a canvas of its own. */
+    image({ w, h, k, scale, credit }) {
+      if (needView) view(); const eye = camera.position.clone(); orbit.update(); if (set && !move) { camera.position.copy(place(set, w, h).to); camera.lookAt(orbit.target); }
+       camera.near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60));
+      const bg = scene.background, ratio = renderer.getPixelRatio(), was = renderer.getSize(new THREE.Vector2()), aspect = camera.aspect, px = uniforms.px.value, c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+      renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); renderer.render(scene, camera); g.drawImage(canvas, 0, 0, c.width, c.height);
+      const r = rulerFor(h); camera.position.copy(eye); camera.lookAt(orbit.target); scene.background = bg; renderer.setPixelRatio(ratio); renderer.setSize(was.x, was.y, false); camera.aspect = aspect; camera.updateProjectionMatrix(); uniforms.px.value = px; allot(share); renderer.render(scene, camera); draw();
+      g.fillStyle = '#fff'; if (scale) { const x = c.width - 16 * k, y = c.height - 18 * k; g.fillRect(x - r.width * k, y, r.width * k, 2 * k); g.font = `${12 * k}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillText(r.text, x - r.width * k / 2, y - 6 * k); }
+      if (credit) { g.font = `${8 * k}px system-ui, sans-serif`; g.textAlign = 'left'; g.fillText(credit, 12 * k, c.height - 12 * k); } return c;
+    },
   };
 }

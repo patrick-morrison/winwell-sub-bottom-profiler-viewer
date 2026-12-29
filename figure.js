@@ -17,10 +17,11 @@ export function reference(s, from, to) {
   return Math.max(1, strength[k]);
 }
 
-/** s: image {img, cols, rows, dz, skip, gaps, a, b} covering a to b metres, with zero depth `skip` rows down. With `gaps`, 0 means no data. o: what to show, o.a to o.b metres and o.from to o.to deep. */
+/** s: image {img, cols, rows, dz, skip, gaps, a, b} covering a to b metres, with zero depth `skip` rows down. With `gaps`, 0 means no data. o: what to show, o.a to o.b metres and o.from to o.to deep. o.show turns off the compass ends, scale bar or depth lines. */
 export function drawSection(cv, s, o) {
   const g = cv.getContext('2d', { willReadFrequently: true }), W = cv.width, H = cv.height, k = o.scale;
-  const pad = o.bare ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58 * k, r: 14 * k, t: 36 * k, b: 14 * k }, w = W - pad.l - pad.r, h = H - pad.t - pad.b, long = o.b - o.a;
+  const show = { ends: true, scale: true, depths: true, ...o.show }, head = o.title || show.ends ? 36 : 14;
+  const pad = o.bare ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58 * k, r: 14 * k, t: head * k, b: 14 * k }, w = W - pad.l - pad.r, h = H - pad.t - pad.b, long = o.b - o.a;
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   const frame = { ...pad, w, h, x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
   const pw = Math.max(1, Math.round(w)), ph = Math.max(1, Math.round(h)), im = g.createImageData(pw, ph), px = new Uint32Array(im.data.buffer);
@@ -43,17 +44,16 @@ export function drawSection(cv, s, o) {
   const step = nice((o.to - o.from) / 5);
   for (let d = Math.ceil(o.from / step) * step; d <= o.to + 1e-6; d += step) {
     const y = frame.y(d);
-    g.strokeStyle = '#17202a55'; g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + w, y); g.stroke();
+    if (show.depths) { g.strokeStyle = '#17202a55'; g.beginPath(); g.moveTo(pad.l, y); g.lineTo(pad.l + w, y); g.stroke(); }
     g.fillStyle = '#17202a'; g.textAlign = 'right'; g.fillText(`${d > 0.004 ? '−' : ''}${Math.abs(+d.toFixed(2))} m`, pad.l - 7 * k, y);
   }
   g.strokeStyle = '#17202a'; g.strokeRect(pad.l, pad.t, w, h);
-  g.textAlign = 'left'; g.fillText(`← ${compass(o.bearing + 180)}`, pad.l, 18 * k);
-  g.textAlign = 'right'; g.fillText(`${compass(o.bearing)} →`, pad.l + w, 18 * k);
+  if (show.ends) { g.textAlign = 'left'; g.fillText(`← ${compass(o.bearing + 180)}`, pad.l, 18 * k); g.textAlign = 'right'; g.fillText(`${compass(o.bearing)} →`, pad.l + w, 18 * k); }
   g.textAlign = 'center'; g.font = `600 ${14 * k}px system-ui, sans-serif`; g.fillText(o.title, pad.l + w / 2, 18 * k);
-  const bar = nice(long / 7), bw = bar / long * w, bx = pad.l + w - bw - 22 * k, by = pad.t + h - 16 * k;
+  if (show.scale) { const bar = nice(long / 7), bw = bar / long * w, bx = pad.l + w - bw - 22 * k, by = pad.t + h - 16 * k;
   g.fillStyle = '#fff'; g.fillRect(bx - 10 * k, by - 21 * k, bw + 20 * k, 30 * k);
   g.strokeStyle = '#17202a'; g.lineWidth = 1.5 * k; g.beginPath(); g.moveTo(bx, by - 4 * k); g.lineTo(bx, by + 4 * k); g.moveTo(bx, by); g.lineTo(bx + bw, by); g.moveTo(bx + bw, by - 4 * k); g.lineTo(bx + bw, by + 4 * k); g.stroke();
-  g.textAlign = 'center'; g.fillStyle = '#17202a'; g.font = `${12 * k}px system-ui, sans-serif`; g.fillText(metres(bar), bx + bw / 2, by - 11 * k);
+  g.textAlign = 'center'; g.fillStyle = '#17202a'; g.font = `${12 * k}px system-ui, sans-serif`; g.fillText(metres(bar), bx + bw / 2, by - 11 * k); }
   if (o.seabed) { g.textAlign = 'left'; g.strokeStyle = '#d1007a'; g.lineWidth = 2 * k; const y = pad.t + h - 16 * k; g.fillStyle = '#fff'; g.fillRect(pad.l + 8 * k, y - 12 * k, 108 * k, 24 * k); g.beginPath(); g.moveTo(pad.l + 16 * k, y); g.lineTo(pad.l + 38 * k, y); g.stroke(); g.fillStyle = '#17202a'; g.fillText('Multibeam', pad.l + 45 * k, y + k); g.textAlign = 'center'; }
   g.save(); g.beginPath(); g.rect(pad.l, pad.t, w, h); g.clip();
   for (const { a, b } of o.measures || []) ruler(g, k, [frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], `${Math.abs(b.m - a.m).toFixed(2)} m along, ${Math.abs(b.d - a.d).toFixed(2)} m deep`);

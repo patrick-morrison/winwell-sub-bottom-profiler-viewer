@@ -23,7 +23,7 @@ pub struct Spec {
 /// The share used unless another is asked for.
 pub const PICK: f64 = 0.4;
 /// Depths below the bed the viewer can show, m, the same as the ends of its From and To sliders.
-const SHOWN: (f64, f64) = (-0.5, 4.0);
+const SHOWN: (f64, f64) = (-1.0, 4.0);
 
 pub struct Builder {
     pub spec: Spec, nx: usize, ny: usize, nz: usize,
