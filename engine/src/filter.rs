@@ -1,5 +1,5 @@
 //! Signal filters, always applied in this order whatever order they are given in:
-//!   band > ringing > envelope > despike > median > stack > noise > cut > post > gain > agc
+//!   band > ringing > envelope > despike > median > stack > noise > post or rise, with cut > gain > agc
 use crate::raw::{add_shifted, envelope, RawFile};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,7 +23,8 @@ pub struct Filters {
     pub median: usize,
     /// Average over one cycle of the signal, then subtract most of the echo one cycle above.
     pub post: bool,
-    /// Drop everything weaker than this share of full scale.
+    /// Drop everything weaker than this share of full scale. With `post` that is judged on the average over
+    /// one cycle, before the echo above is subtracted.
     pub cut: f64,
     /// Keep only how much the echo strengthens with depth, like ISE's Algo1P. Used in place of `post`.
     pub rise: bool,
@@ -41,7 +42,7 @@ pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
         --stack 5       average this many neighbouring pings
         --median 3      take the middle value of this many neighbouring pings
         --post          sharpen layers, like ISE's Envelope + Post
-        --rise          show where the echo strengthens, like ISE's Algo1P
+        --rise          show the tops of layers, where the echo strengthens, like ISE's Algo1P
         --cut 5         drop everything under this percentage of full scale
         --noise 1.5     subtract this many times the background noise
         --gain 6        extra gain with depth, dB per metre
@@ -72,7 +73,7 @@ impl Filters {
         if self.despike > 0.0 { v.push(format!("despike {}", self.despike)); }
         if self.stack > 1 { v.push(format!("stack {}", self.stack)); }
         if self.median > 1 { v.push(format!("median {}", self.median)); }
-        if self.rise { v.push("echo rise".into()); } else if self.post { v.push("post-filter".into()); }
+        if self.rise { v.push("layer tops".into()); } else if self.post { v.push("post-filter".into()); }
         if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
         if self.noise > 0.0 { v.push(format!("noise {}", self.noise)); }
         if self.gain > 0.0 { v.push(format!("gain {} dB/m", self.gain)); }

@@ -7,16 +7,16 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=0e583564">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=0e583564","./figure.js":"./figure.js?v=0e583564","./site3d.js":"./site3d.js?v=0e583564","./cuts.js":"./cuts.js?v=0e583564","./methods.js":"./methods.js?v=0e583564","./photo.js":"./photo.js?v=0e583564","./palettes.js":"./palettes.js?v=0e583564"}}</script>
-<script type="module" src="app.js?v=0e583564"></script>
+<link rel="stylesheet" href="style.css?v=44bd3330">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=44bd3330","./figure.js":"./figure.js?v=44bd3330","./site3d.js":"./site3d.js?v=44bd3330","./cuts.js":"./cuts.js?v=44bd3330","./methods.js":"./methods.js?v=44bd3330","./photo.js":"./photo.js?v=44bd3330","./palettes.js":"./palettes.js?v=44bd3330"}}</script>
+<script type="module" src="app.js?v=44bd3330"></script>
 </head>
 <body data-view="start">
 <header>
   <strong>Winwell sub-bottom profiling viewer</strong>
   <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
+  <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Every step from the files to the picture, and its settings">Processing<span id="how-way"></span></button>
   <span id="status" role="status"></span>
-  <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Each step from the files to what you see">Methods</button>
   <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
 </header>
 
@@ -57,26 +57,11 @@
     <div class="tools">
       <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
-      <label>Strength <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
-      <details id="filters"><summary class="button">Adjust</summary><div class="pop">
-        <label>Colours <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
-        <label>Hide weak <input id="floor" type="range" min="0" max="0.8" step="0.01" value="0.25"><output></output></label>
+      <label class="weak" title="The same setting as in 3D">Hide weak <input id="floor" disabled type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
+      <details id="filters"><summary class="button">Settings</summary><div class="pop">
+        <label>Brightness <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
+        <label>Palette <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
-        <div class="rawonly" id="steps">
-        <label title="Sets the steps below. Envelope only is closest to ISE's own grids. Echo rise is like Algo1P in ISE, and Unprocessed like AlgoAMP.">Start from <select id="f-way"><option value="report">Four Barges report</option><option value="envelope">Envelope only</option><option value="none">Unprocessed</option><option value="rise">Echo rise</option><option value="own" disabled>Your own</option></select></label>
-        <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
-        <label><input type="checkbox" id="f-band" checked> <span id="f-bandname">Keep 5–15 kHz</span></label>
-        <label><input type="checkbox" id="f-ring"> Remove ringing</label>
-        <label><input type="checkbox" id="f-spike"> Remove spikes</label>
-        <label title="Like the Post step in Innomar's ISE. Takes away most of the echo just above, so layers stand out."><input type="checkbox" id="f-post" checked> Sharpen layers</label>
-        <label title="Shows where the echo gets stronger with depth, like Algo1P in Innomar's ISE"><input type="checkbox" id="f-rise"> Echo rise</label>
-        <label title="The middle value of this many pings">Median pings <input type="range" id="f-median" min="1" max="9" step="2" value="3"><output></output></label>
-        <label title="The average of this many pings">Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="1"><output></output></label>
-        <label title="Drops echoes weaker than this share of the strongest a file can hold">Drop under <input type="range" id="f-cut" min="0" max="20" step="1" value="5"><output></output></label>
-        <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
-        <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
-        </div>
-        <button id="f-reset" title="The settings in the Four Barges report">Reset</button>
       </div></details>
       <button id="savefig">Save figure</button>
     </div>
@@ -94,8 +79,7 @@
     </fieldset>
     <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="grey">Greyscale</option><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option></select></div>
     <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
-    <label class="quick">Hide weak <input id="v-level" type="range" min="0.0078" max="0.98" step="0.005"></label>
-    <details id="process" hidden><summary class="button">Processing</summary><div class="pop"></div></details>
+    <label class="quick">Hide weak <input id="v-level" type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
     <details id="settings"><summary class="button">Settings</summary><div class="pop">
       <label>From <input id="v-top" type="range" min="-0.5" max="3" step="0.05" value="0.15"><output></output></label>
       <label>To <input id="v-bottom" type="range" min="0.1" max="4" step="0.05" value="2"><output></output></label>
@@ -113,11 +97,7 @@
       <div id="g-more" hidden><hr>
         <label>Satellite <input id="g-opacity" type="range" min="0.1" max="1" step="0.05" value="0.6"><output></output></label>
       </div>
-      <div id="rebuild" hidden><hr>
-        <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
-        <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
-        <label>Fill gaps <select id="b-reach"><option value="0.3">30 cm</option><option value="0.6" selected>60 cm</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
-      </div><hr>
+      <hr>
       <div class="row"><button id="v-image">Save image</button><button id="v-save">Save volume</button></div>
       <p id="coarse" class="warn" hidden></p>
       <p id="volinfo"></p>
@@ -127,9 +107,39 @@
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
   <div id="legend"><b id="volname"></b><div id="key" title="Drag the ends to spread the colours. Double-click to reset."><canvas id="ramp" width="256" height="34"></canvas><input id="c-low" type="range" min="0" max="1" step="0.005" aria-label="Palette starts at"><input id="c-high" type="range" min="0" max="1" step="0.005" aria-label="Palette ends at"></div><div id="ends"><span></span><span></span><span></span></div><input type="hidden" id="v-c0"><input type="hidden" id="v-c1"><input type="hidden" id="v-d0"><input type="hidden" id="v-d1"><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span><small id="g-credit" hidden>Imagery: Esri, Maxar, Earthstar Geographics</small></div>
 </main>
-<section id="how" aria-label="Methods" hidden>
-  <div class="row"><h2>Methods</h2><button id="how-close" aria-label="Close methods">×</button></div>
-  <form><ol></ol><p>Steps with no reference are this viewer's own. Check results against Innomar's ISE.</p><div class="row" id="how-again"><button type="submit" disabled>Import again</button><button type="button" id="how-reset">Defaults</button></div></form>
+<section id="how" aria-label="Processing" hidden>
+  <div class="row"><h2>Processing</h2><button id="how-close" aria-label="Close processing">×</button></div>
+  <form>
+    <label id="way" title="Sets the filters below. James Matthews and Four Barges set the voxels too.">Preset <select id="f-way"><option value="none">Unprocessed</option><option value="matthews">James Matthews</option><option value="report">Four Barges</option><option value="own" disabled>Your own</option></select></label>
+    <ol></ol>
+    <div class="row" id="how-again"><button type="button" id="how-reset" title="The settings the files opened with">Reset</button></div>
+    <p>Changes apply straight away, to the lines and the 3D. Steps with no reference are this viewer's own. Check results against Innomar's ISE.</p>
+    <div id="parts" hidden>
+      <div id="p-channel"><label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label></div>
+      <div id="p-sound"><label>Sound speed <span><input data-tune="sound" type="number" min="1300" max="1700" step="1"> m/s</span></label></div>
+      <div id="p-filter">
+        <p id="lost" class="warn" hidden></p>
+        <label class="tick"><input type="checkbox" id="f-band"> Keep <input data-tune="low" type="number" min="1" max="30" step="0.5" aria-label="Lowest kHz kept"> to <input data-tune="high" type="number" min="2" max="35" step="0.5" aria-label="Highest kHz kept"> kHz</label>
+        <label class="tick"><input type="checkbox" id="f-ring"> Remove ringing</label>
+        <label class="tick"><input type="checkbox" id="f-spike"> Remove spikes</label>
+        <label title="The middle value of this many pings">Median pings <input type="range" id="f-median" min="1" max="9" step="2" value="1"><output></output></label>
+        <label title="The average of this many pings">Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="1"><output></output></label>
+        <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
+        <label title="Sets echoes weaker than this to zero. Hide weak cannot bring those back.">Zero under <input type="range" id="f-cut" min="0" max="20" step="1" value="0"><output></output></label>
+        <label class="tick" title="Like the Post step in Innomar's ISE. Takes away most of the echo just above, so layers stand out."><input type="checkbox" id="f-post"> Sharpen layers</label>
+        <label class="tick" title="Shows only where the echo gets stronger going down, like Algo1P in Innomar's ISE. Used in place of Sharpen layers."><input type="checkbox" id="f-rise"> Layer tops</label>
+        <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
+      </div>
+      <div id="p-volume">
+        <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
+        <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.15">15 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
+        <label>Fill gaps <select id="b-reach"><option value="0.3">30 cm</option><option value="0.6" selected>60 cm</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
+      </div>
+      <div id="p-pick"><label>Threshold <span><input data-tune="pick" type="number" min="5" max="95" step="1"> %</span></label></div>
+      <div id="p-unit"><label>Units <select data-tune="unit"><option value="0">Judge from spacing</option><option value="1">Metres</option><option value="0.1">Decimetres</option></select></label></div>
+      <div id="p-cell"><label>Voxels <select data-tune="cell"><option value="0">As exported</option><option value="0.1">10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option><option value="1">1 m</option></select></label></div>
+    </div>
+  </form>
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">

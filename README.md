@@ -24,9 +24,8 @@ Open the viewer in the headset's browser, go to 3D and press **View in AR**. Pin
 - The `.raw` reader was worked out from two surveys with two systems. Check your results against Innomar's ISE software.
 - Coordinates need to be in metres, in UTM or MGA. ASCII files don't give their zone, so set it on the map. It starts at 50 S (Perth).
 - Depths are below the transducer, with no tide correction. Where the file has a corrected height for every ping, that is used too.
-- The filters start at the settings in the Four Barges report (Figure 13), as near as this viewer can get. **Adjust** changes them live, for the sections and the 3D. The layer sharpening was fitted to ISE's own exports: on eight lines not used for the fit, the result correlates with ISE at 0.93.
+- Your files open unprocessed, with the weakest echoes hidden. **Processing** lists every step from the files to the picture, and changes any of them live, for the lines and the 3D. Two presets come as near as this viewer can to ISE's original *James Matthews* grid (correlation 0.92) and to the settings in the Four Barges report (Figure 13). The layer sharpening was fitted to ISE's own exports: on eight lines not used for the fit, the result correlates with ISE at 0.93.
 - 3D uses every ticked line. If that needs larger voxels than you asked for, it says so.
-- **Methods** lists every step from the files to the picture, with the values used. Change some of them there and press **Import again**.
 - Multibeam is shifted up or down to match the profiler's bed. The 3D settings show by how much.
 
 ## Credits

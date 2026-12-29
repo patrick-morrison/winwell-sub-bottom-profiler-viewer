@@ -43,19 +43,18 @@ const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0 }, LIMITS
 let tuned = { ...START };
 async function tune(t) {
   tuned = { ...START }; for (const [k, [a, b]] of Object.entries(LIMITS)) { const v = +t?.[k]; if (v >= a && v <= b) tuned[k] = v; } if (tuned.high <= tuned.low) { tuned.low = START.low; tuned.high = START.high; }
-  $('f-bandname').textContent = `Keep ${tuned.low}–${tuned.high} kHz`; await Promise.all([ask, ...pool.map(w => w.ask)].map(a => a('tune', { sound: tuned.sound })));
+  showTuned(); await Promise.all([ask, ...pool.map(w => w.ask)].map(a => a('tune', { sound: tuned.sound })));
 }
-// The high channel's own signal lies outside this band, so only the low channel is cut to it.
-const band = () => $('f-band').checked && !val('hf');
-const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), $('f-post').checked ? 1 : 0, val('f-cut') / 100, $('f-rise').checked ? 1 : 0];
+function showTuned() { for (const e of all('[data-tune]')) { const v = tuned[e.dataset.tune]; if (e !== document.activeElement || e.tagName === 'SELECT') e.value = e.tagName === 'SELECT' ? v : v || ''; } }
+// These need the low channel. The high one lies outside the band, and has too few samples in a cycle for the others.
+const LOW = ['f-band', 'f-post', 'f-rise'], low = id => $(id).checked && !val('hf');
+const filters = () => [low('f-band') ? tuned.low : 0, low('f-band') ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), low('f-post') ? 1 : 0, val('f-cut') / 100, low('f-rise') ? 1 : 0];
 const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
 function show(v) {
   document.body.dataset.view = v;
   for (const b of all('nav button')) b.setAttribute('aria-pressed', b.dataset.go === v);
-  // One set of processing controls serves both views.
-  if (v === 'site') $('process').lastElementChild.append($('steps')); else $('f-reset').before($('steps'));
   if (v === 'lines') { map?.resize(); paint(); if (lines.length) pump(); } tellHow();
 }
 const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); overhead(); } else show(lines.length ? 'lines' : 'start'); });
@@ -122,7 +121,7 @@ async function addRaw(raw) {
   }));
   if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
   if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
-  openLines(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
+  openLines(); offerHow(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
   await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
 }
 /** Runs that began at the same time on different days get the day as well. */
@@ -248,10 +247,12 @@ function firstDepth(s) {
 const range = () => now.crop || { a: 0, b: now.length, from: home[0], to: home[1] };
 function setDepth() { if (!now || !home) return; const r = range(); $('from').value = +r.from.toFixed(2); $('to').value = +r.to.toFixed(2); }
 
+/** The strength below which echoes are hidden, the same on lines and in 3D. Until there is a 3D to set it, a quarter of what counts as strong. */
+function hidden(ref) { const g = volume?.info.log; return g ? Math.exp(g[0] + (limits().level - 1) / 254 * (g[1] - g[0])) : ref / 4; }
 function options(l, scale, bare) {
   const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
   if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
-  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), floor: val('floor'), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
+  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), hide: hidden(l.ref), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
@@ -261,30 +262,33 @@ const paint = frameOnce(() => {
   const o = options(now, k); frame = drawSection(c, sharp(now, o), o); frame.k = k;
 });
 new ResizeObserver(paint).observe($('secbox'));
-for (const id of ['palette', 'gain', 'floor', 'l-sea', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
+for (const id of ['palette', 'gain', 'l-sea', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
 for (const [id, k] of [['from', 0], ['to', 1]]) $(id).addEventListener('input', () => {
   const v = val(id), other = k ? range().from : range().to; if (!home || $(id).value === '' || (k ? v < other + 0.1 : v > other - 0.1)) return;
   if (now.crop) now.crop[k ? 'to' : 'from'] = v; else home[k] = v; paint(); showFence();
 });
-// The filters follow Figure 13 of the Four Barges report as closely as this viewer can.
-const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': false, 'f-median': 3, 'f-stack': 1, 'f-post': true, 'f-rise': false, 'f-cut': 5, 'f-noise': 0, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
-$('f-reset').onclick = () => { for (const [k, v] of Object.entries({ ...DEFAULTS, ...stock?.filters })) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
-// Ways of processing that have been checked against ISE's own output.
+// Every filter, switched off. Files open like this, so that Hide weak can bring back their points.
+const OFF = { 'f-band': false, 'f-ring': false, 'f-spike': false, 'f-median': 1, 'f-stack': 1, 'f-post': false, 'f-rise': false, 'f-cut': 0, 'f-noise': 0, 'f-agc': 0 }, STEPS = Object.keys(OFF);
+// Presets: the closest match to the original ISE grid of the James Matthews, and Figure 13 of the Four Barges report.
 const WAYS = {
-  report: {}, envelope: { 'f-band': false, 'f-post': false, 'f-cut': 3 },
-  none: { 'f-band': false, 'f-post': false, 'f-cut': 0, 'f-median': 1 }, rise: { 'f-band': false, 'f-post': false, 'f-rise': true, 'f-cut': 0, 'f-median': 1 },
+  none: {}, matthews: { 'f-median': 3, 'f-cut': 1, 'b-cell': 0.15, 'b-reach': 0.3 },
+  report: { 'f-band': true, 'f-median': 3, 'f-post': true, 'f-cut': 5, 'b-cell': 0.1, 'b-reach': 0.6 },
 };
-const STEPS = ['f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-rise', 'f-cut', 'f-noise', 'f-agc'], held = id => $(id).type === 'checkbox' ? $(id).checked : +$(id).value;
-/** Every setting of one way. The report left the post-filter out at Applecross. */
-const wayOf = k => ({ ...DEFAULTS, ...WAYS[k], ...(k === 'report' && stock?.filters) });
-$('f-way').onchange = () => { const w = wayOf($('f-way').value); for (const k of STEPS) { const e = $(k); if (e.type === 'checkbox') e.checked = w[k]; else e.value = w[k]; } for (const k of STEPS) $(k).dispatchEvent(new Event('input')); };
-const nameWay = () => { $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; };
-for (const k of STEPS) $(k).addEventListener('input', nameWay); nameWay();
-for (const e of $('filters').querySelectorAll('input,select')) {
-  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
-  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') $('f-band').disabled = !!val('hf'); if (/^f-(?!way)|^hf$/.test(e.id)) { if (view() === 'site') soon(); else pump(); detail(); } });
+const startWay = () => stock ? 'report' : 'none', held = id => $(id).type === 'checkbox' ? $(id).checked : +$(id).value;
+/** Every setting of one preset. The report left the post-filter out at Applecross. */
+const wayOf = k => ({ ...OFF, ...WAYS[k], ...(k === 'report' && stock?.filters) });
+function setWay(way) {
+  for (const [k, v] of Object.entries(wayOf(way))) { const e = $(k); if (e.type === 'checkbox') e.checked = v; else e.value = v; }
+  for (const k of STEPS) $(k).dispatchEvent(new Event('input'));
 }
-addEventListener('pointerdown', e => { for (const d of ['filters', 'process']) if (!$(d).contains(e.target)) $(d).open = false; });
+$('f-way').onchange = () => { chosen = false; setWay($('f-way').value); };
+const nameWay = () => { $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').selectedOptions[0].textContent}` : ''; };
+for (const k of STEPS) $(k).addEventListener('input', nameWay);
+for (const e of $('parts').querySelectorAll('[id^=f-],#hf')) {
+  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
+  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') for (const k of LOW) $(k).disabled = !!val('hf'); if (view() !== 'site') pump(); if (lines.length) soon(); detail(); });
+}
+addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
 
 // ---- section tools ------------------------------------------------------
 for (const b of all('[data-tool]')) b.onclick = () => setTool(tool === b.dataset.tool ? '' : b.dataset.tool);
@@ -370,7 +374,7 @@ $('saveall').onclick = attempt(async () => {
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-rise', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 'g-opacity'];
+const KEPT = ['gain', 'palette', 'l-sea', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 'g-opacity'];
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
@@ -554,7 +558,7 @@ function covered(on, a, reach) {
 function volumePlan(on = lines.filter(l => l.on)) {
   // Every line is used, at the voxel size asked for unless that needs too much memory. Only ground near a line takes any.
   const a = area($('b-area').value), columns = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c, voxels = c => Math.min(columns(c), covered(on, a, Math.max(c, val('b-reach'))) / c ** 2) * (home[1] - home[0]) / 0.02;
-  const cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && columns(c) < 6e6 && voxels(c) < 1.2e8) || 10;
+  const cell = [0.05, 0.1, 0.15, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && columns(c) < 6e6 && voxels(c) < 1.2e8) || 10;
   const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
   return { a, spec, key };
 }
@@ -576,7 +580,7 @@ async function grid(on, spec) {
   } finally { building = false; setTimeout(pump); }
 }
 let later = 0;
-/** Builds the 3D again a moment after the last change. */
+/** Builds the 3D again a moment after the last change. On Lines too, as it sets the scale for Hide weak. */
 const soon = () => { clearTimeout(later); later = setTimeout(ensureVolume, 120); };
 const volumeKey = () => volumePlan().key;
 /** Builds the 3D again only if the lines, filters or area have changed. */
@@ -611,23 +615,32 @@ const openVolume = attempt(async (files, name) => {
     await inTurn(async () => { volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file'); });
     document.querySelector('[data-go=site]').disabled = false; if (!alone) return say(widened());
     if (!lines.length) { show('site'); return say(widened()); }
-    openLines(lines[0].middle); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); if (saved) await applyWorkspace();
+    openLines(lines[0].middle); if (!isSaved()) offerHow(); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); if (saved) await applyWorkspace();
   } catch (e) { show(was); $('site').value = title; throw e; } finally { busy(); $('secbox').classList.toggle('waiting', !!now && !now.image); }
 });
 const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => ask('ascii', { files: volumeFiles, unit: tuned.unit, cell: tuned.cell, pick: tuned.pick / 100 });
 async function setVolume(info, name, source, key, again) {
   site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
-  $('rebuild').hidden = $('process').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
+  $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   weak = 256; hist = new Uint32Array(await ask('histogram', { top: -0.5, bottom: 4 })); refined = ''; full = false;
   if (fresh) chosen = false;
-  if (!chosen) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.01) k--; chosen = keepLevel != null && !stock; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
+  const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0; for (let i = 1; i < 256; i++) sum += b[i];
+  lost = own && $('f-way').value !== 'none' && sum ? b[1] / sum : 0; $('lost').hidden = lost < 0.5; $('lost').textContent = `These filters leave ${Math.floor(lost * 100)}% of the readings below the bed too weak to draw, even with Hide weak at its lowest. Unprocessed keeps the most.`;
+  if (!chosen) { let k = 255, s = 0; while (k > 1 && (s += b[k]) < sum * 0.03) k--; chosen = keepLevel != null && !stock; $('v-level').value = keepLevel ?? (stock && $('f-way').value === 'report' ? stock.level : k / 255); keepLevel = null; }
   await reach(limits().level);
   await seaIn3D(); about(); showFence(); cut(); slice();
 }
 // Hide weak suits itself to each volume until it is moved by hand.
-let chosen = false;
-$('v-level').addEventListener('input', () => { chosen = true; });
+let chosen = false, lost = 0;
+/** Both sliders are one setting. */
+function matchWeak() {
+  if (matchWeak.at === volume && $('floor').value === $('v-level').value) return; matchWeak.at = volume;
+  $('floor').disabled = !volume; $('floor').value = $('v-level').value; for (const id of ['floor', 'v-level']) $(id).nextElementSibling.textContent = `${Math.round(val('v-level') * 100)}%`; paint(); showFence();
+}
+$('v-level').addEventListener('input', () => { chosen = true; matchWeak(); });
+$('floor').addEventListener('input', () => { $('v-level').value = $('floor').value; $('v-level').dispatchEvent(new Event('input')); });
+for (const id of ['floor', 'v-level']) $(id).addEventListener('change', () => { if (lost >= 0.5 && val('v-level') < 0.02) say(`The filters hide ${Math.floor(lost * 100)}%`); });
 // Every point can be drawn. They are fetched strongest first, down to where Hide weak is set, and further as it is lowered.
 let hist = null, weak = 256, full = false, reaching = Promise.resolve();
 const BATCH = 8e6, millions = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
@@ -679,6 +692,7 @@ function paintSeaKey() {
   const d = document.createElement('div'); d.append(...[`${volume.seaRange[0].toFixed(1)} m`, 'Multibeam', `${volume.seaRange[1].toFixed(1)} m`].map(t => Object.assign(document.createElement('span'), { textContent: t }))); $('seakey').replaceChildren(bar(palettes[p === 'grey' ? 'greyOnBlack' : p]), d);
 }
 function tell(l, n) {
+  matchWeak();
   for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`], ['m-opacity', `${Math.round(val('m-opacity') * 100)}%`], ['m-nudge', cm(val('m-nudge'))], ['g-opacity', `${Math.round(val('g-opacity') * 100)}%`]]) $(id).nextElementSibling.textContent = t;
   const photo = $('s-photo').checked && !$('s-photobox').hidden; $('g-more').hidden = $('g-credit').hidden = !photo;
   const seen = !$('s-seabox').hidden, on = seen && $('s-sea').checked; $('m-quick').hidden = !on; $('m-more').hidden = !seen; $('seakey').hidden = !on; if (on) paintSeaKey();
@@ -726,75 +740,72 @@ $('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclic
 $('v-image').onclick = () => download(site.image($('g-credit').hidden ? '' : CREDIT), `${slug(volume.name)}_3d.png`);
 $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob([await ask('save')])), `${slug(volume.name)}.sbpv`));
 
-// ---- methods ------------------------------------------------------------
+// ---- processing ------------------------------------------------------------
 /** What is on show: raw lines, an ASCII export or a saved volume. */
 const kind = () => volume?.source === 'file' && (!lines.length || isCut() || view() === 'site') ? (isSaved() ? 'saved' : 'ascii') : 'raw';
-const inUse = () => ({ ...tuned, vox: val('b-cell'), reach: val('b-reach') });
-const choices = id => [...$(id).options].map(o => [+o.value, o.textContent]);
-let wish = {}, shownHow = '';
 function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
     kind: k, info: i, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
     rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], post: !!f[9], cut: f[10], rise: !!f[11] },
-    colour: `Full colour is the 97th percentile of strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}. Below ${Math.round(val('floor') * 100)}% of that is hidden.`,
-    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
+    way: $('f-way').value, colour: `Full colour is the 97th percentile of the line's strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}, or twice the weakest shown if that is higher. Echoes under ${Math.round(val('v-level') * 100)}% on the 3D's strength scale are hidden.`,
+    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
     unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
     photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
 }
+/** The steps in the panel. Only what has changed is touched, so a control in use is left alone. */
 const tellHow = frameOnce(() => {
-  if (view() === 'start') return openHow(false); if ($('how').hidden) return;
-  const steps = methods(facts()), k = JSON.stringify([steps, inUse()]); if (k !== shownHow) { shownHow = k; $('how').querySelector('ol').replaceChildren(...steps.map(howStep)); } wishes();
+  if (view() === 'start') return openHow(false); nameWay(); if ($('how').hidden) return;
+  const f = facts(), steps = methods(f), ol = $('how').querySelector('ol'); $('way').hidden = f.kind !== 'raw'; $('how-again').hidden = f.kind === 'saved'; all('[data-tune=sound]')[0].placeholder = f.sound || '';
+  if (JSON.stringify(steps.map(s => [s.title, s.part])) !== tellHow.k) { tellHow.k = JSON.stringify(steps.map(s => [s.title, s.part])); $('parts').append(...ol.querySelectorAll('[id^=p-]')); ol.replaceChildren(...steps.map(howStep)); }
+  steps.forEach((s, i) => { const li = ol.children[i], k = JSON.stringify([s.text, s.ref]); if (li.k === k) return; li.k = k; li.children[1].textContent = s.text; li.querySelector('.refs')?.remove(); if (s.ref) li.append(cite(s.ref)); });
 });
 const REPORT = 'https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf';
 function howStep(s) {
-  const li = document.createElement('li'), b = document.createElement('b'), p = document.createElement('p'); b.textContent = s.title; p.textContent = s.text; li.append(b, p);
-  if (s.fields.length) { const d = document.createElement('div'); d.append(...s.fields.map(howField)); li.append(d); }
-  if (s.ref) { const r = document.createElement('p'), [what, page] = s.ref; r.className = 'refs'; r.append('As in ', Object.assign(document.createElement('a'), { href: `${REPORT}#page=${page}`, target: '_blank', rel: 'noopener', textContent: `Winton & Morrison 2025, p. ${page}`, title: 'Winton, T. & Morrison, P. 2025. Subsurface Acoustic Surveys of Swan and Canning River Shipwrecks. Winwell Foundation, for the Heritage Council of Western Australia.' }), `: ${what}`); li.append(r); }
-  return li;
+  const li = document.createElement('li'), b = document.createElement('b'); b.textContent = s.title; li.append(b, document.createElement('p')); if (s.part) li.append($(s.part)); return li;
 }
-function howField(f) {
-  const l = document.createElement('label'), v = wish[f.key] ?? inUse()[f.key], e = document.createElement(f.options ? 'select' : 'input'); e.name = f.key;
-  if (f.options) { const o = f.options.some(q => q[0] === v) ? f.options : [[v, metres(v)], ...f.options]; e.append(...o.map(([q, t]) => new Option(t, q))); e.value = v; }
-  else { Object.assign(e, { type: 'number', min: f.min, max: f.max, step: f.step, placeholder: f.placeholder ?? '' }); e.value = v || ''; }
-  e.oninput = () => { wish[f.key] = +e.value; wishes(); }; l.append(`${f.label} `, e); if (f.unit) l.append(` ${f.unit}`); return l;
+function cite([what, page]) {
+  const r = document.createElement('p'); r.className = 'refs'; r.append('As in ', Object.assign(document.createElement('a'), { href: `${REPORT}#page=${page}`, target: '_blank', rel: 'noopener', textContent: `Winton & Morrison 2025, p. ${page}`, title: 'Winton, T. & Morrison, P. 2025. Subsurface Acoustic Surveys of Swan and Canning River Shipwrecks. Winwell Foundation, for the Heritage Council of Western Australia.' }), `: ${what}`); return r;
 }
-/** Which of the panel's values differ from those in use, and from the usual ones. */
-function wishes() {
-  const f = $('how').querySelector('form'), shown = [...f.querySelectorAll('ol [name]')], use = inUse(), low = f.elements.low, high = f.elements.high; for (const k in wish) if (wish[k] === use[k]) delete wish[k];
-  high?.setCustomValidity(+high.value > +low.value ? '' : 'This needs to be the higher number');
-  $('how-again').hidden = !shown.length; f.querySelector('[type=submit]').disabled = !Object.keys(wish).length || importing; $('how-reset').disabled = shown.every(e => +e.value === USUAL[e.name]) || importing;
-}
-const USUAL = { ...START, vox: 0.1, reach: 0.6 };
+/** Settings that need the files read again: sound speed, band, bed threshold, units. */
+const retune = latest(async () => {
+  const t = { ...tuned }, low = all('[data-tune=low]')[0], high = all('[data-tune=high]')[0]; high.setCustomValidity(+(high.value || START.high) > +(low.value || START.low) ? '' : 'This needs to be the higher number');
+  for (const e of all('[data-tune]')) if (e.reportValidity()) t[e.dataset.tune] = +e.value || START[e.dataset.tune]; else return;
+  if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t);
+});
+for (const e of all('[data-tune]')) e.addEventListener('change', retune);
 function openHow(on) {
-  if (on === !$('how').hidden) return; $('how').hidden = !on; $('how-open').setAttribute('aria-expanded', on); $('how').style.top = `${document.querySelector('header').offsetHeight}px`; document.body.classList.toggle('how', on); shownHow = ''; if (on) tellHow(); else wish = {};
+  if (on === !$('how').hidden) return; $('how').hidden = !on; $('how-open').setAttribute('aria-expanded', on); $('how').style.top = `${document.querySelector('header').offsetHeight}px`; document.body.classList.toggle('how', on); if (on) tellHow();
 }
+/** Opens the panel the first time files are dropped in, where there is room for it. */
+let offered = false;
+function offerHow() { if (!offered && innerWidth > 700) openHow(true); offered = true; }
 $('how-open').onclick = () => openHow($('how').hidden); $('how-close').onclick = () => { openHow(false); $('how-open').focus(); };
 $('how').onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); openHow(false); $('how-open').focus(); } };
-$('how-reset').onclick = () => { for (const e of $('how').querySelectorAll('ol [name]')) { wish[e.name] = USUAL[e.name]; e.value = e.tagName === 'SELECT' ? USUAL[e.name] : USUAL[e.name] || ''; } wishes(); };
-$('how').querySelector('form').onsubmit = attempt(async e => { e.preventDefault(); const { vox, reach, ...t } = { ...inUse(), ...wish }; await importAgain(t, vox, reach); wish = {}; shownHow = ''; tellHow(); });
-let importing = false;
+$('how').querySelector('form').onsubmit = e => e.preventDefault();
+$('how-reset').onclick = attempt(async () => {
+  chosen = false; $('hf').value = 0; $('b-cell').value = 0.1; $('b-reach').value = 0.6; $('b-area').value = stock ? 'site' : 'all'; if (Object.keys(START).some(k => tuned[k] !== START[k])) await importAgain({ ...START }); setWay(startWay()); $('hf').dispatchEvent(new Event('input')); if (view() === 'site') ensureVolume();
+});
 /** Reads the same files again with other settings. Labels, measurements and zooms stay with the echoes they were put on. */
-async function importAgain(t, vox, reach) {
+async function importAgain(t) {
   const k = kind(), was = tuned, key = filterKey(), tidy = v => Math.abs(v - Math.round(v * 100) / 100) < 1e-5 ? Math.round(v * 100) / 100 : v; if (k === 'saved') return;
   const move = (l, f) => { for (const p of [...l.labels, ...l.measures.flatMap(q => [q.a, q.b])]) p.d = f(p.d); if (l.crop) { l.crop.from = tidy(f(l.crop.from)); l.crop.to = tidy(f(l.crop.to)); } if (l === now && home) home = home.map(d => tidy(f(d))); };
-  importing = true; wishes(); say('Importing again');
+  say('Reading again');
   try {
     await tune(t);
     if (k === 'ascii') {
-      if (view() === 'site') busy('Importing again'); const unit = volume.info.unit || 1; let info; try { info = await readAscii(); } catch (e) { await tune(was); throw e; }
+      if (view() === 'site') busy('Reading again'); const unit = volume.info.unit || 1; let info; try { info = await readAscii(); } catch (e) { await tune(was); throw e; }
       if (isCut()) for (const l of lines) move(l, d => d * info.unit / unit);
       await setVolume(info, volume.name, 'file', undefined, true);
     } else {
-      if (vox) $('b-cell').value = vox; if (reach) $('b-reach').value = reach;
       for (const l of lines) { // echo times stay, so depths stretch about the start; a corrected height is already in metres
         const { dz, zero } = l, first = l.start * 2 * l.rate / l.sound; l.dz = (tuned.sound || l.sound) / l.rate / 2; if (l.corrected) l.zero = (zero + first) * dz / l.dz - first; move(l, d => (d / dz + zero - l.zero) * l.dz);
       }
     }
     for (const l of lines) { l.under = l.refKey = null; if (filterKey() !== key) l.image = l.asked = l.close = null; }
     say(''); if (lines.length) { listLines(); pick(now); slice(); } if (k === 'raw') { if (view() === 'site') ensureVolume(); else { wantBuild = true; pump(); } }
-  } finally { importing = false; busy(); }
+  } finally { busy(); showTuned(); }
 }
 
 // ---- keys ---------------------------------------------------------------
@@ -824,11 +835,12 @@ const openExample = attempt(async x => {
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
   // Its 3D comes ready made for the ground around the wreck, at its own settings.
   $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, filters: Object.fromEntries(Object.entries(x.settings).filter(([k]) => k.startsWith('f-'))) };
-  setAll({ ...x.settings, 'b-area': 'site' }); nameWay(); if (!saved) keepLevel = x.settings['v-level'];
+  setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level'];
   openLines(x.start); say(''); stock.key = volumeKey();
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
 });
+setWay(startWay()); showTuned();
 // The buttons are part of the page, so it appears all at once. One pressed before this code arrived is disabled, and opens now.
 listed = fetch(`examples/index.json${stamp}`).then(r => { if (!r.ok) throw new Error('Could not download the example'); return r.json(); }); listed.catch(() => {});
 for (const b of $('examples').children) {

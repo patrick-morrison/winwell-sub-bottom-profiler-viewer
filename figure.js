@@ -24,11 +24,11 @@ export function drawSection(cv, s, o) {
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
   const frame = { ...pad, w, h, x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
   const pw = Math.max(1, Math.round(w)), ph = Math.max(1, Math.round(h)), im = g.createImageData(pw, ph), px = new Uint32Array(im.data.buffer);
-  const p = palettes[o.palette], ref = o.ref * 10 ** -o.gain, lut = new Uint32Array(256), blank = o.bare ? 0 : 0xffffffff;
-  for (let i = 0; i < 256; i++) { const t = strength[i] / ref; if (t < o.floor || !i) { lut[i] = blank; continue; } const [r, q, b] = colour(p, Math.min(1, (t - o.floor) / (1 - o.floor))).map(Math.round); lut[i] = (255 << 24 | b << 16 | q << 8 | r) >>> 0; }
-  const col = Int32Array.from({ length: pw }, (_, x) => { const c = Math.floor((o.a + (x + 0.5) / pw * long - s.a) / (s.b - s.a) * s.cols); return c < 0 || c >= s.cols ? -1 : c; }), top = o.from / s.dz + s.skip, perY = (o.to - o.from) / ph / s.dz;
+  const p = palettes[o.palette], ref = o.ref * 10 ** -o.gain, lut = new Uint32Array(256), blank = o.bare ? 0 : 0xffffffff, top = Math.max(ref, o.hide * 2);
+  for (let i = 0; i < 256; i++) { const t = strength[i]; if (t < o.hide || !i) { lut[i] = blank; continue; } const [r, q, b] = colour(p, Math.min(1, (t - o.hide) / (top - o.hide))).map(Math.round); lut[i] = (255 << 24 | b << 16 | q << 8 | r) >>> 0; }
+  const col = Int32Array.from({ length: pw }, (_, x) => { const c = Math.floor((o.a + (x + 0.5) / pw * long - s.a) / (s.b - s.a) * s.cols); return c < 0 || c >= s.cols ? -1 : c; }), first = o.from / s.dz + s.skip, perY = (o.to - o.from) / ph / s.dz;
   for (let y = 0; y < ph; y++) {
-    const a = Math.floor(top + y * perY), b = Math.max(a + 1, Math.floor(top + (y + 1) * perY)), row = y * pw;
+    const a = Math.floor(first + y * perY), b = Math.max(a + 1, Math.floor(first + (y + 1) * perY)), row = y * pw;
     if (a < 0 || b > s.rows) { px.fill(blank, row, row + pw); continue; }
     for (let x = 0; x < pw; x++) { const c = col[x]; let v = 0; if (c >= 0) for (let q = a; q < b; q++) { const e = s.img[q * s.cols + c]; if (e > v) v = e; } px[row + x] = lut[v]; }
   }
