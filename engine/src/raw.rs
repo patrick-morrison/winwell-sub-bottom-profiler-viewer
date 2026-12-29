@@ -176,6 +176,23 @@ pub fn track(f: &RawFile) -> Vec<[f64; 3]> {
     }).collect()
 }
 
+/// Moves a track from the antenna to the transducer, `ahead` along the way the boat was going and `right` to starboard.
+/// The way it was going is taken from at least a metre either side.
+pub fn seat(t: &mut [[f64; 3]], ahead: f64, right: f64) {
+    if ahead == 0.0 && right == 0.0 { return; }
+    let p = t.to_vec();
+    let far = |i: usize, j: usize| (p[j][0] - p[i][0]).hypot(p[j][1] - p[i][1]) >= 1.0;
+    let (mut a, mut b) = (0, 0);
+    for i in 0..p.len() {
+        while a + 1 < i && far(a + 1, i) { a += 1; }
+        b = b.max(i);
+        while b + 1 < p.len() && !far(b, i) { b += 1; }
+        let (e, n) = (p[b][0] - p[a][0], p[b][1] - p[a][1]);
+        let h = e.hypot(n);
+        if h > 0.0 { t[i][0] += (ahead * e + right * n) / h; t[i][1] += (ahead * n - right * e) / h; }
+    }
+}
+
 /// out[i] += c * x[i + shift], where that sample exists. Written this way so it vectorises.
 pub(crate) fn add_shifted(out: &mut [f32], x: &[f32], shift: isize, c: f32) {
     let n = x.len();
@@ -282,6 +299,14 @@ mod tests {
         let g = parse_at("t", &b, 1575.0).unwrap();
         assert!(((bed as f64 - g.zero) * g.dz() - ((1.0 + 300.0 * 0.0078125) * 1.05 + 0.6)).abs() < 1e-6);
         assert_eq!(parse_as_stored("t", &b).unwrap().pings[1].lf[bed + 10], 9000);
+    }
+
+    #[test]
+    fn the_transducer_is_placed_from_the_antenna() {
+        // Heading east, so ahead is east and starboard is south.
+        let mut t: Vec<[f64; 3]> = (0..100).map(|i| [i as f64 * 0.05, 7.0, 0.0]).collect();
+        seat(&mut t, 1.0, 2.0);
+        assert!(t.iter().enumerate().all(|(i, q)| (q[0] - i as f64 * 0.05 - 1.0).abs() < 1e-9 && (q[1] - 5.0).abs() < 1e-9));
     }
 
     #[test]

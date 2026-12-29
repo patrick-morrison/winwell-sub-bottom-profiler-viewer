@@ -9,11 +9,12 @@ const meet = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] +
 /** Finds room for each spot's text in a view w by h. Spots are { x, y, text, key }; `was` remembers sides, so that text stays put as the view moves.
  *  Long text is shortened, except where `full` is set and there is room for it. */
 function arrange(spots, w, h, was = new Map(), full = false) {
-  const seen = spots.filter(s => s.x > 0 && s.y > 0 && s.x < w && s.y < h), dots = seen.map(s => [s.x - 4, s.y - 4, 8, 8]), taken = [];
+  const seen = spots.filter(s => s.x > 0 && s.y > 0 && s.x < w && s.y < h), dots = seen.map(s => [s.x - 4, s.y - 4, 8, 8]), taken = [], named = [];
   return seen.map((s, i) => {
     let text = brief(s.text), size = wide(text); const fits = b => b[0] > 2 && b[1] > 2 && b[0] + b[2] < w - 2 && b[1] + b[3] < h - 2 && !taken.some(t => meet(b, t)) && !dots.some((d, j) => j !== i && meet(b, d));
     const room = () => [...new Set([was.get(s.key), ...SIDES])].find(q => q && fits(boxAt(q, s.x, s.y, size))) || '';
-    let side = ''; if (full && text !== s.text) { size = wide(s.text); side = room(); if (side) text = s.text; else size = wide(text); } side ||= room(); was.set(s.key, side);
+    let side = ''; if (full && text !== s.text) { size = wide(s.text); side = room(); if (side) text = s.text; else size = wide(text); } side ||= room();
+    if (named.some(q => q.text === s.text && Math.hypot(q.x - s.x, q.y - s.y) < 150)) side = ''; else if (side) named.push(s); was.set(s.key, side); // two lines often name the same thing
     const box = boxAt(side || (s.x + OFF + size < w ? 'right' : 'left'), s.x, s.y, size); if (side) taken.push(box); return { ...s, text, all: s.text, side, box };
   });
 }

@@ -5,9 +5,9 @@ const count = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 /** What a step shares with the Four Barges report, and the page. Only what the report itself says. */
 const cited = (title, s) => ({
   Read: s.kind === 'raw' && !s.high && ['low channel', 26],
-  Position: s.kind === 'raw' && !s.corrected && ['recorded GPS positions', 26],
+  Position: s.kind === 'raw' && !s.corrected && !s.ahead && !s.right && ['recorded GPS positions', 26],
   Filter: s.kind === 'raw' && s.way === 'report' && ['no stacking, envelope, Algo 1P, median filter, thresholds of 5 (Figure 13)', 26],
-  Section: s.palette === 'report' && ['ten-colour scale', 26],
+  Section: s.palette === 'report15' ? ['15-colour palette', 33] : s.palette === 'report' && ['ten-colour palette', 26],
   Volume: s.kind === 'raw' && ['3D from closely spaced lines', 24],
 }[title] || null);
 
@@ -19,7 +19,7 @@ export function methods(s) {
       f.band && `keep ${f.band.join('–')} kHz`, f.ringing > 1 && `subtract the average of ${f.ringing} pings, to remove ringing`, 'take the signal strength (envelope)',
       f.spike && `replace spikes over ${f.spike}× both neighbouring pings`, f.median > 1 && `take the median of ${f.median} pings`, f.stack > 1 && `average ${f.stack} pings`, f.noise && `subtract ${f.noise}× each ping's 12.5th percentile, as noise`, ...sharpen, f.agc && `even out strength over ${f.agc} m of depth`].filter(Boolean);
     add('Read', [`${count(s.files, 'Innomar .raw file')}, ${count(s.pings, 'ping')}.`, `${s.high ? 'High' : 'Low'} channel, ${s.khz} kHz.`], 'p-channel');
-    add('Position', s.corrected ? ['Corrected position for every ping, from the file.'] : ['GPS from the file, about one fix a second. Pings in between are placed by the recorder\'s clock.', `${s.rtk}% RTK fixed.`]);
+    add('Position', s.corrected ? ['Corrected position for every ping, from the file.'] : ['GPS from the file, about one fix a second. Pings in between are placed by the recorder\'s clock.', `${s.rtk}% RTK fixed.`, (s.ahead || s.right) && `Then moved from the antenna to the transducer: ${[s.ahead && `${Math.abs(s.ahead)} m ${s.ahead > 0 ? 'ahead' : 'behind'}`, s.right && `${Math.abs(s.right)} m to ${s.right > 0 ? 'starboard' : 'port'}`].filter(Boolean).join(' and ')}.`, s.fits && (s.ahead === s.fits[0] && s.right === s.fits[1] ? 'This is where the riverbed on these lines best fits the multibeam.' : `The riverbed on these lines best fits the multibeam with the transducer ${s.fits[0]} m ahead of the antenna and ${s.fits[1]} m to starboard.`)], !s.corrected && 'p-offset');
     add('Depth', ['Echo time × sound speed ÷ 2.', s.corrected ? `Adds the ${s.start} m where recording starts, then takes off each ping's height. That removes the boat's motion. Both are from the file.` : 'Measured from the transducer, with zero set as in ISE\'s exports. No tide or motion correction.'], 'p-sound');
     add('Filter', [`In order: ${chain.join('; ')}.`, s.way === 'matthews' && 'The settings that came closest to the original ISE grid of the James Matthews. This viewer\'s grid correlates with it at 0.92.', f.rise && 'Sharpening imitates Algo 1P in ISE. It was fitted to ISE exports of five Swan River lines. On eight others, the result correlates with ISE at 0.95.'], 'p-filter');
     add('Section', ['Pings averaged into at most 1,200 columns a line, or finer when zoomed in.', s.colour]);

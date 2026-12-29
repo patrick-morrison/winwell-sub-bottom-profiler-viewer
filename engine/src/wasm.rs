@@ -9,7 +9,9 @@ struct State { file: Option<raw::RawFile>, build: Option<Builder>, parts: Vec<Pa
     // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
     pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize,
     // Sound speed to use in place of the one in each raw file, m/s. 0 keeps the file's own.
-    sound: f64 }
+    sound: f64,
+    // Where the transducer is from the antenna, m ahead and to starboard.
+    ahead: f64, right: f64 }
 thread_local!(static S: RefCell<State> = RefCell::default());
 
 fn run(f: impl FnOnce(&mut State) -> Result<Vec<u8>, String>) -> u32 {
@@ -33,6 +35,8 @@ fn filters(v: &[f64]) -> Filters {
 
 /// Sets the sound speed for raw files opened from here on. 0 keeps each file's own.
 #[no_mangle] pub extern "C" fn tune(sound: f64) { S.with(|s| { let mut s = s.borrow_mut(); s.sound = sound; s.file = None; }) }
+/// Sets where the transducer is from the antenna, for lines added to a volume from here on.
+#[no_mangle] pub extern "C" fn offset(ahead: f64, right: f64) { S.with(|s| { let mut s = s.borrow_mut(); s.ahead = ahead; s.right = right; }) }
 /// Reads a raw file and keeps it as the current one. Replies with its details as JSON.
 #[no_mangle] pub unsafe extern "C" fn open(p: *mut u8, n: usize) -> u32 {
     let b = take(p, n);
@@ -103,7 +107,8 @@ fn filters(v: &[f64]) -> Filters {
     let v = nums(p, 11);
     run(|s| {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
-        let t = raw::track(f);
+        let mut t = raw::track(f);
+        if !f.corrected { raw::seat(&mut t, s.ahead, s.right); }
         if b.touches(&t) { b.add_line(line, f, &t, &filters(&v).apply(f, hf != 0)); }
         Ok(vec![])
     })

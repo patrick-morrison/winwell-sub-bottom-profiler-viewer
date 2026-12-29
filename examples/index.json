@@ -17,7 +17,7 @@
   ],
   "wreck": "Around the barge",
   "low": true,
-  "start": "100219",
+  "start": "093738",
   "view": {
    "from": [
     13.034,
@@ -37,8 +37,17 @@
    "m-palette": "grey",
    "m-opacity": 0.65,
    "v-opacity": 0.5,
-   "v-level": 0.28,
+   "v-level": 0.1078,
    "v-top": 0.15
-  }
+  },
+  "log": [
+   6.3877,
+   10.1321
+  ],
+  "labels": "applecross/labels.json",
+  "offset": [
+   1.2,
+   2.5
+  ]
  }
 ]

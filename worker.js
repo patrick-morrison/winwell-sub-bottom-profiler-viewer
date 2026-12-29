@@ -39,7 +39,7 @@ const does = {
     go(x.grid_begin(nums(spec))); for (const p of parts) go(x.grid_part(put(new Uint8Array(p.part)), p.part.byteLength, p.columns));
     return json(go(x.grid_join(nums(filters), hf, put(new Uint8Array(ranges)), ranges.byteLength)));
   },
-  tune({ sound }) { current = null; x.tune(sound); },
+  tune({ sound, ahead, right }) { current = null; x.tune(sound); x.offset(ahead, right); },
   async ascii({ files, unit, cell, pick }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0, unit)); } return json(go(x.ascii_finish(cell, pick))); },
   async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
   base: ({ from, to, first }) => go(x.base(from, to, first)),

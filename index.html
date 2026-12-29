@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=b12e9715">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b12e9715","./figure.js":"./figure.js?v=b12e9715","./site3d.js":"./site3d.js?v=b12e9715","./cuts.js":"./cuts.js?v=b12e9715","./methods.js":"./methods.js?v=b12e9715","./save.js":"./save.js?v=b12e9715","./labels.js":"./labels.js?v=b12e9715","./photo.js":"./photo.js?v=b12e9715","./palettes.js":"./palettes.js?v=b12e9715"}}</script>
-<script type="module" src="app.js?v=b12e9715"></script>
+<link rel="stylesheet" href="style.css?v=ea54e3b2">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=ea54e3b2","./figure.js":"./figure.js?v=ea54e3b2","./site3d.js":"./site3d.js?v=ea54e3b2","./cuts.js":"./cuts.js?v=ea54e3b2","./methods.js":"./methods.js?v=ea54e3b2","./save.js":"./save.js?v=ea54e3b2","./labels.js":"./labels.js?v=ea54e3b2","./photo.js":"./photo.js?v=ea54e3b2","./palettes.js":"./palettes.js?v=ea54e3b2"}}</script>
+<script type="module" src="app.js?v=ea54e3b2"></script>
 </head>
 <body data-view="start">
 <header>
@@ -17,8 +17,8 @@
   <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
   <div>
     <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Every step from the files to the picture, and its settings">Processing<span id="how-way"></span></button>
-    <button class="button" id="save-open" title="Save the map, section or 3D view as a picture">Save figure</button>
-    <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
+    <button class="button" id="save-open" title="Make a figure of the map, a section or the 3D view">Figure</button>
+    <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add files</label>
   </div>
 </header>
 
@@ -28,7 +28,7 @@
   <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
   <p>Got multibeam? Drop it in too, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
   <p>Files stay on your computer.</p>
-  <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Choose files</label>
+  <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
   <p class="or">or see an example</p>
   <div id="examples"><button autocomplete="off" onclick="this.disabled=true">Applecross barge</button></div>
   <p id="credit">A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
@@ -39,7 +39,7 @@
     <input id="site" aria-label="Site name" value="Site name" spellcheck="false">
     <div id="summary"></div>
     <ul id="list"></ul>
-    <div class="side" id="labels" hidden><ul></ul><p>Right-click a section to add a label.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
+    <div class="side" id="labels" hidden><ul></ul><p>Right-click a section to add a label or measure. What you keep is listed here.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
     <div class="side" id="figures" hidden><ul></ul><p>Figures you save are listed here, ready to open and change.</p><button id="newfigure">New figure</button></div>
     <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
     <button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
@@ -59,16 +59,17 @@
   </section>
   <section id="secwrap">
     <div class="tools">
-      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
+      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure. Press Keep to save it.">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
+      <label title="Keeps the same scale along and down, so shapes are true"><input type="checkbox" id="l-even"> 1:1</label>
       <label class="weak" title="The same setting as in 3D">Hide weak <input id="floor" disabled type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
       <details id="filters"><summary class="button">Settings</summary><div class="pop">
         <label>Brightness <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
-        <label>Palette <select id="palette"><option value="report">As in the report</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
+        <label>Palette <select id="palette"><option value="report">As in the report</option><option value="report15">Report, 15 colours</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
       </div></details>
     </div>
-    <div id="secbox"><canvas id="sec"></canvas><div id="over"><button id="full" hidden>Full line</button><button id="clear" hidden>Clear marks</button></div><div id="box"></div><div id="tip"></div></div>
+    <div id="secbox"><canvas id="sec"></canvas><div id="over"><button id="full" hidden>Full line</button><button id="clear" hidden>Clear marks</button></div><div id="box"></div><div id="tip"></div><div id="keep" hidden><button id="k-keep" title="Keeps this measurement on the line">Keep</button><button id="k-drop" title="Remove it (Esc)" aria-label="Remove measurement">×</button></div></div>
   </section>
   <div class="grip" id="grip-side" title="Drag to resize. Double-click to reset."></div><div class="grip" id="grip-map" title="Drag to resize. Double-click to reset."></div>
 </main>
@@ -119,6 +120,7 @@
     <p>Changes apply straight away, to the lines and the 3D. Steps with no reference are this viewer's own. Check results against Innomar's ISE.</p>
     <div id="parts" hidden>
       <div id="p-channel"><label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label></div>
+      <div id="p-offset"><label title="How far the transducer is ahead of the GPS antenna. Use a minus for behind.">Transducer ahead <span><input data-tune="ahead" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><label title="How far the transducer is to the right of the GPS antenna, facing forward. Use a minus for the left.">To starboard <span><input data-tune="right" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><button type="button" id="use-offset" hidden></button></div>
       <div id="p-sound"><label>Sound speed <span><input data-tune="sound" type="number" min="1300" max="1700" step="1"> m/s</span></label></div>
       <div id="p-filter">
         <p id="lost" class="warn" hidden></p>
@@ -144,13 +146,14 @@
   </form>
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
-  <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">
-  <button id="m-remove">Remove label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copyll" title="Decimal degrees, WGS84, with depth">Copy lat, long<small id="m-ll"></small></button><button id="m-copyen" title="Metres, with depth">Copy east, north<small id="m-en"></small></button>
+  <form id="m-form" hidden><input id="m-text" aria-label="Text" maxlength="200" autocomplete="off"><button id="m-ok">Add</button></form>
+  <button id="m-add">Add a label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-remove">Remove</button>
+  <div id="m-place"><p id="m-deep"></p><button id="m-copyll" title="Copies decimal degrees, WGS84, with depth"><span id="m-ll"></span><i>Copy</i></button><button id="m-copyen" title="Copies metres, with depth"><span id="m-en"></span><i>Copy</i></button></div>
 </div>
 <dialog id="save" aria-labelledby="save-head">
   <div id="save-stage"></div>
   <form>
-    <div class="row"><h2 id="save-head">Save figure</h2><button type="button" id="save-close" aria-label="Close">×</button></div>
+    <div class="row"><h2 id="save-head">New figure</h2><button type="button" id="save-close" aria-label="Close">×</button></div>
     <div id="save-which" hidden><span>Editing</span><b></b><button type="button" id="save-copy" title="Leaves the saved figure as it is and makes another from it">Save as new</button></div>
     <label>Name <input id="save-name" type="text" maxlength="80" autocomplete="off"></label>
     <label>Show <select id="save-kind"><option value="section">Section</option><option value="map">Map</option><option value="both">Map and section</option><option value="site">3D view</option></select></label>
@@ -179,7 +182,8 @@
       <label data-for="map"><input type="checkbox" id="save-now" checked> This line</label>
     </div>
     <p id="save-hint"></p>
-    <button id="save-go">Save PNG</button>
+    <label id="save-carry" title="Drop the PNG back in later to change the figure. The line name, labels, measurements and map position go in the file with the settings."><input type="checkbox" id="save-recipe" checked> Keep settings in the PNG, so it can be reopened</label>
+    <div class="row" id="save-ends-row"><button id="save-keep" title="Keeps the figure in the Figures list">Save figure</button><button type="button" id="save-go" title="Downloads the picture">Export PNG</button></div>
   </form>
 </dialog>
 <div id="drop">Drop to add</div>
