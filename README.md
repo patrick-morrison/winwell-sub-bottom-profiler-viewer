@@ -1,48 +1,74 @@
 # Winwell sub-bottom profiling viewer
 
-View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 3D.
+View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 3D. There is nothing to install, and your files stay on your computer.
 
-**[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)** and drop in your files, or try the Applecross barge example. Your files stay on your computer.
+**[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)**
 
 ![A buried barge in 3D, with one survey line and the multibeam riverbed](docs/3d.jpg)
+
+## Quick start
+
+1. Open the viewer and press **Applecross barge**, or drop in your own files.
+2. Pick a line from the list or the map. The arrow keys step through them.
+3. Move **Hide weak** until the layers stand out.
+4. Press **Zoom** and drag a box to look closer. **Full line** goes back.
+5. Go to **3D**. Drag to turn, scroll to zoom, and press ↑ ↓ to peel down through the riverbed.
+6. Press **Save workspace** to keep your labels, figures and settings. Drop that file back in later with the same survey files.
 
 ![The survey lines on a map, with one line as a section](docs/lines.jpg)
 
 ## Files it opens
 
-- **Innomar `.raw`**: sections, map and 3D.
-- **Innomar ASCII** (`X Y Z strength`): the same, from a grid or from exported lines. Grids get sections cut along and across them, and you can draw your own on the map.
-- **Multibeam** (`X Y Z` text, on the same grid as your lines): shown on the map, sections and 3D.
-- **Workspace `.json`**: labels, measurements, figures and settings you saved earlier. Add it with the same survey files.
+| File | What you get |
+| --- | --- |
+| Innomar `.raw` | Sections, map and 3D |
+| Innomar ASCII `.txt` (`X Y Z strength`) | The same. Sections are cut from the grid, and **Draw section** cuts your own |
+| Multibeam text (`X Y Z`, same grid as your lines) | The riverbed on the map, sections and 3D |
+| Workspace, labels or figures saved from here | Your work back, with the same survey files |
+
+ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 50 S (Perth).
+
+## Processing
+
+**Processing** lists every step from the files to the picture. Change a setting and the lines and 3D update. Your own files open unprocessed, with the weakest echoes hidden.
+
+Start with a **Preset**. **Four Barges** follows the settings in the project report. **James Matthews** comes close to the original ISE grid of that wreck.
 
 ## Labels and measurements
 
-Right-click a section, or use **Label**, to name something. Labels show on the map and in 3D too. Turn them on or off there with **Labels**, or click one to go to its line. Click a label on a section to change or remove it, or drag it aside. Right-click it, or hold a finger on it, and choose **Move point** to change what it points at.
-
-**Measure** draws a temporary line with its length. Drag its ends to adjust it. Press **Keep** to save it, then click it to name or remove it, or drag it off what you measured.
-
-Labels and kept measurements are listed under **Labels** at the bottom of the side panel, where you can export them as CSV or GeoJSON. Drop either file back in to add them again. The example opens with the labels from the project report.
+- **Add a label:** right-click a section, or press **Label** and click. It shows on the map and in 3D too.
+- **Change it:** click it to rename or remove it, or drag it aside. Right-click it and choose **Move point** to change what it points at.
+- **Measure:** press **Measure** and drag. Press **Keep** to save it.
+- **Export:** open **Labels** at the bottom of the side panel, then choose CSV or GeoJSON. Either file can be dropped back in.
 
 ## Figures
 
-**Figure** makes a picture of the map, a section, both together or the 3D view. Set the size in centimetres, the resolution, the text and what is shown. Tick **1:1** above a section first to keep one scale along and down. In the preview, drag the map, section or 3D to move it, and scroll to zoom. Drag labels, measurements, the legend and the scale bar where you want them. **Choose labels** picks which ones show.
+Press **Figure** to make a picture of the map, a section, both together or the 3D view. Set the size and resolution, then drag things where you want them.
 
-- **Save figure** keeps it under **Figures** at the bottom of the side panel, to open and change later. The list is kept in the workspace.
-- **Export PNG** downloads the picture. Its settings go inside the file, so you can drop the PNG back in with the same survey files. They include the line name, labels and map position. Untick **Keep settings in the PNG** to leave them out.
+![The figure window, with a map and section ready to export](docs/figure.jpg)
+
+**Save figure** keeps it in the workspace. **Export PNG** downloads it. The PNG also holds its settings, line name, labels and map position, so you can drop it back in and keep editing. Untick **Keep settings in the PNG** to leave them out.
+
+## On a phone
+
+Pinch to zoom the map, section or 3D. Tap the line's name at the bottom for the lists. Hold a finger on a section to add a label.
+
+<img src="docs/phone.jpg" width="480" alt="The lines and 3D views on a phone">
 
 ## In a headset
 
-Open the viewer in the headset's browser, go to 3D and press **View in AR**. Pinch, or hold a trigger, with one hand to move the site. Use both hands to turn and resize it. The controls are from [BelowJS](https://github.com/patrick-morrison/belowjs).
+Open the viewer in the headset's browser, go to **3D** and press **View in AR**. Pinch, or hold a trigger, with one hand to move the site. Use both hands to turn and resize it. More labels appear as you lean in. The controls are from [BelowJS](https://github.com/patrick-morrison/belowjs).
 
-## Before you rely on it
+AR should also open on Android phones that support it. One finger moves the site, and two turn and resize it. Safari on iPhone can't open AR.
 
-- The `.raw` reader was worked out from two surveys with two systems. Check your results against Innomar's ISE software.
-- Coordinates need to be in metres, in UTM or MGA. ASCII files don't give their zone, so set it on the map. It starts at 50 S (Perth).
+## Check your results
+
+- The `.raw` reader was worked out from two surveys. Check your results against Innomar's ISE software.
+- Coordinates need to be in metres, in UTM or MGA.
 - Depths are below the transducer, with no tide correction. Where the file has a corrected height for every ping, that is used too.
-- Your files open unprocessed, with the weakest echoes hidden. **Processing** lists every step from the files to the picture, and changes any of them live, for the lines and the 3D. Two presets come as near as this viewer can to ISE's original *James Matthews* grid (correlation 0.92) and to the settings in the Four Barges report (Figure 13). Sharpening imitates ISE's Algo 1P: on eight lines not used to fit it, the result correlates with ISE at 0.95.
-- Positions are the GPS antenna's. If the transducer was mounted away from it, set the distance under **Processing**, **Position**. The example uses 1.2 m ahead and 2.5 m to starboard, where its riverbed best matches the multibeam.
-- 3D uses every ticked line. If that needs larger voxels than you asked for, it says so.
-- Multibeam is shifted up or down to match the profiler's bed. The 3D settings show by how much.
+- Positions are the GPS antenna's. If the transducer was somewhere else on the boat, set the distance under **Processing**, **Position**.
+- Multibeam is moved up or down to match the profiler's bed. The 3D settings show by how much.
+- The presets come close to ISE but don't match it exactly. The James Matthews grid correlates with the original at 0.92.
 
 ## Credits
 

@@ -7,17 +7,17 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=fbf0ac84">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=fbf0ac84","./tags.js":"./tags.js?v=fbf0ac84","./figure.js":"./figure.js?v=fbf0ac84","./site3d.js":"./site3d.js?v=fbf0ac84","./cuts.js":"./cuts.js?v=fbf0ac84","./methods.js":"./methods.js?v=fbf0ac84","./save.js":"./save.js?v=fbf0ac84","./labels.js":"./labels.js?v=fbf0ac84","./photo.js":"./photo.js?v=fbf0ac84","./phone.js":"./phone.js?v=fbf0ac84","./palettes.js":"./palettes.js?v=fbf0ac84"}}</script>
-<link rel="modulepreload" href="figure.js?v=fbf0ac84">
-<link rel="modulepreload" href="palettes.js?v=fbf0ac84">
-<link rel="modulepreload" href="cuts.js?v=fbf0ac84">
-<link rel="modulepreload" href="methods.js?v=fbf0ac84">
-<link rel="modulepreload" href="save.js?v=fbf0ac84">
-<link rel="modulepreload" href="labels.js?v=fbf0ac84">
-<link rel="modulepreload" href="photo.js?v=fbf0ac84">
-<link rel="modulepreload" href="phone.js?v=fbf0ac84">
-<script type="module" src="app.js?v=fbf0ac84"></script>
+<link rel="stylesheet" href="style.css?v=8c31a413">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=8c31a413","./tags.js":"./tags.js?v=8c31a413","./figure.js":"./figure.js?v=8c31a413","./site3d.js":"./site3d.js?v=8c31a413","./cuts.js":"./cuts.js?v=8c31a413","./methods.js":"./methods.js?v=8c31a413","./save.js":"./save.js?v=8c31a413","./labels.js":"./labels.js?v=8c31a413","./photo.js":"./photo.js?v=8c31a413","./phone.js":"./phone.js?v=8c31a413","./palettes.js":"./palettes.js?v=8c31a413"}}</script>
+<link rel="modulepreload" href="figure.js?v=8c31a413">
+<link rel="modulepreload" href="palettes.js?v=8c31a413">
+<link rel="modulepreload" href="cuts.js?v=8c31a413">
+<link rel="modulepreload" href="methods.js?v=8c31a413">
+<link rel="modulepreload" href="save.js?v=8c31a413">
+<link rel="modulepreload" href="labels.js?v=8c31a413">
+<link rel="modulepreload" href="photo.js?v=8c31a413">
+<link rel="modulepreload" href="phone.js?v=8c31a413">
+<script type="module" src="app.js?v=8c31a413"></script>
 <script>
 // Phones, either way up, get their own layout.
 window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
@@ -36,6 +36,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <div><strong><span>Winwell sub-bottom profiling viewer</span><span>Winwell SBP</span></strong><span id="status" role="status"></span></div>
   <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
   <div>
+    <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener" class="button wide" id="guide" title="How to use the viewer">Guide</a>
     <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Every step from the files to the picture, and its settings">Processing<span id="how-way"></span></button>
     <button class="button" id="save-open" title="Make a figure of the map, a section or the 3D view">Figure</button>
     <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add<span class="wide"> files</span></label>
@@ -47,7 +48,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <p class="lead"><span class="wide">Drop in</span><span class="thin">Open</span> Innomar .raw or .txt files.</p>
   <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
   <p>Got multibeam? <span class="wide">Drop it in too</span><span class="thin">Choose it too</span>, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
-  <p>Files stay on your <span class="wide">computer</span><span class="thin">phone</span>.</p>
+  <p>Files stay on your <span class="wide">computer</span><span class="thin">phone</span>. New here? <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener">Read the guide</a>.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
   <p class="or">or see an example</p>
   <div id="examples"><button autocomplete="off" onclick="this.disabled=true;opening(this)">Applecross barge</button></div>
@@ -62,6 +63,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <div class="side" id="labels" hidden><ul></ul><p><span class="wide">Right-click</span><span class="thin">Hold a finger on</span> a section to add a label or measure. What you keep is listed here.</p><div class="row"><span>Export</span><button id="labels-csv" title="A table for Excel and other spreadsheets">CSV</button><button id="labels-geo" title="Points for QGIS and other mapping software">GeoJSON</button></div></div>
     <div class="side" id="figures" hidden><ul></ul><p>Figures you save are listed here, ready to open and change.</p><button id="newfigure">New figure</button></div>
     <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
+    <p class="thin" id="help"><a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener">Guide to the viewer</a></p>
     <button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. Drop it back in later with the same lines.">Save workspace</button>
     <div class="group" id="sides" role="group" aria-label="Show in this panel"><button data-side="lines" aria-pressed="true">Lines</button><button data-side="labels" aria-pressed="false">Labels</button><button data-side="figures" aria-pressed="false">Figures</button></div>
   </aside>
