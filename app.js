@@ -1,22 +1,32 @@
-import * as maplibregl from './vendor/maplibre/maplibre-gl.mjs';
 import { drawSection, measured, reference, relief, heights, strength, metres } from './figure.js';
-import { makeSite, onBlack } from './site3d.js';
-import { palettes, colour } from './palettes.js';
+import { palettes, colour, onBlack } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
 import { methods } from './methods.js';
 import { makeSaver, recipeIn } from './save.js';
-import { makeLabels } from './labels.js';
+import { makeLabels, press } from './labels.js';
 import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
 
 // ---- engine -------------------------------------------------------------
+// The map and 3D code are large, so they arrive after the page does.
+let maplibregl = null, makeSite = null;
+const once = f => { let p = null; return () => p ||= f().catch(e => { p = null; throw e; }); };
+const mapCode = once(async () => { maplibregl = await import('./vendor/maplibre/maplibre-gl.mjs'); }), siteCode = once(async () => { ({ makeSite } = await import('./site3d.js')); });
+/** A small file from the server, downloaded once. */
+const files = new Map(), small = (url, as = 'json') => files.get(url)?.() ?? (files.set(url, once(async () => { const r = await fetch(url); if (!r.ok) throw new Error('Could not download the example'); return r[as](); })), files.get(url)());
 // One worker owns the volume. A few more prepare sections ahead of time.
 function engine() {
-  const w = new Worker(`worker.js${new URL(import.meta.url).search}`), waiting = new Map(); let n = 0;
-  w.onmessage = ({ data: d }) => { const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); };
-  w.onerror = e => say(`The reader stopped: ${e.message}`, true);
-  return (what, args, give = []) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }, give); });
+  let w = null, n = 0, settings = null; const waiting = new Map(), send = (what, args, give = []) => new Promise((yes, no) => { waiting.set(++n, { yes, no }); w.postMessage({ n, what, args }, give); });
+  // It starts when first needed. Import settings from before then are passed on.
+  return (what, args, give) => {
+    if (!w && what === 'tune') { settings = args; return Promise.resolve(); }
+    if (!w) {
+      w = new Worker(`worker.js${new URL(import.meta.url).search}`); w.onerror = e => say(`The reader stopped: ${e.message}`, true);
+      w.onmessage = ({ data: d }) => { const p = waiting.get(d.n); waiting.delete(d.n); d.error ? p.no(new Error(d.error)) : p.yes(d.r); }; if (settings) send('tune', settings);
+    }
+    return send(what, args, give);
+  };
 }
 const ask = engine(), pool = Array.from({ length: Math.max(2, Math.min(8, (navigator.hardwareConcurrency || 4) - 2)) }, () => ({ ask: engine(), busy: false }));
 function say(t, bad) { $('status').textContent = t; $('status').classList.toggle('bad', !!bad); }
@@ -43,6 +53,8 @@ const siteName = () => $('site').value.trim() || 'Site';
 /** Import settings. 0 leaves it to the file. */
 const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0, ahead: 0, right: 0 }, LIMITS = { ahead: [-20, 20], right: [-20, 20], sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
 let tuned = { ...START };
+/** What files open with. An example brings its own distance from the antenna to the transducer. */
+const base = () => ({ ...START, ...(stock?.offset && { ahead: stock.offset[0], right: stock.offset[1] }) });
 async function tune(t) {
   tuned = { ...START }; for (const [k, [a, b]] of Object.entries(LIMITS)) { const v = +t?.[k]; if (v >= a && v <= b) tuned[k] = v; } if (tuned.high <= tuned.low) { tuned.low = START.low; tuned.high = START.high; }
   showTuned(); await Promise.all([ask, ...pool.map(w => w.ask)].map(a => a('tune', { sound: tuned.sound, ahead: tuned.ahead, right: tuned.right })));
@@ -176,7 +188,7 @@ function listLines() {
 function total() { if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
 function pick(l) {
   if (now) now.row?.setAttribute('aria-current', false);
-  now = l; draft = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
+  if (carried) carry(null, true); now = l; draft = grab = pan = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
   evenUp(l); setDepth(); marks(); paintNow(); $('secbox').classList.toggle('waiting', !l.image); pump(); detail(); paint(); showFence();
 }
 function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, lines.indexOf(now) + by))]); }
@@ -230,16 +242,22 @@ function addCut(r) {
 // ---- section images -----------------------------------------------------
 const ready = l => l?.image?.key === filterKey();
 /** Gives every idle worker the nearest line that is not prepared yet. */
+/** An example's section, made ahead of time at its usual settings. */
+async function readySection(l) { const b = await small(l.ready, 'blob'); return new Response(b.stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); }
+let early = false; // an example shows its first line and map before it looks ahead to other lines
 function pump() {
   if (building) return;
   const key = filterKey(), at = lines.indexOf(now);
   for (const w of pool) {
     if (w.busy) continue;
     let best = null, d = Infinity;
-    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (!l.file?.url || k < 5)) { best = l; d = k; } });
-    if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
+    lines.forEach((l, i) => { const k = l === now ? -1 : Math.abs(i - at) + (i < at ? 0.5 : 0) + (l.on ? 0 : 1e4); if (l.image?.key !== key && l.asked !== key && k < d && (!l.file?.url || k < 5) && (!early || l === now)) { best = l; d = k; } });
+    // Ready-made ones come a couple at a time, nearest first, so a slow connection finishes each sooner.
+    if (best && best !== now && best.ready && pool.filter(q => q.busy).length > 1) return;
+    if (!best) { if (early) return; if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
     const l = best, cols = Math.min(1200, l.pings), i = l.cut && volume.info; l.asked = key; w.busy = true;
-    (i ? ask('cut', { ...l.cut, width: cols }) : w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols }))
+    const read = () => w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols });
+    (i ? ask('cut', { ...l.cut, width: cols }) : l.ready && key === stock?.filters ? readySection(l).catch(read) : read())
       .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols, rows: i ? i.nz : l.samples, dz: l.dz, skip: i ? -i.from / i.dz : l.zero, gaps: !!i, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
       .catch(e => { if (l === now) say(e.message, true); }).finally(() => { w.busy = false; pump(); });
   }
@@ -271,17 +289,20 @@ function setDepth() { if (!now || !home) return; const r = range(); $('from').va
 /** The strength below which echoes are hidden, the same on lines and in 3D. The 3D's scale starts above the weakest echoes, so the first quarter of the slider brings those in on lines. Until there is a 3D to set it, a quarter of what counts as strong. */
 const cutAt = (g, level) => { const t = (level - 1) / 254; return t < 0.01 ? 0 : Math.exp(g[0] + t * (g[1] - g[0])) * Math.min(1, t * 4) ** 2; };
 function hidden(ref) { const g = volume?.info.log || stock?.log; return g ? cutAt(g, limits().level) : ref / 4; }
+/** Where each label on screen sits from its point, so they hold still as a view slides. */
+const settled = new WeakMap();
 function options(l, scale, bare) {
   const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
   if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
-  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: l.labels, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
+  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: l.labels, active: draft || grab?.key, last: bare ? null : settled, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
   tellHow(); showNames();
   const c = $('sec'), k = devicePixelRatio; if (!now?.image || !home || !c.clientWidth || view() !== 'lines') return;
   const w = Math.round(c.clientWidth * k), h = Math.round(c.clientHeight * k); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  const o = options(now, k); suit(); frame = drawSection(c, sharp(now, o), o); frame.k = k; const t = draft && !from && !anchor && frame.names.find(q => q.key === draft); $('keep').hidden = !t; if (t) { $('keep').style.left = `${(t.box[0] + t.box[2] / 2) / k}px`; $('keep').style.top = `${Math.min(c.clientHeight - 30, (t.box[1] + t.box[3]) / k + 5)}px`; }
+  const o = options(now, k); suit(); frame = drawSection(c, sharp(now, o), o); frame.k = k; const t = draft && !from && !anchor && !grab?.moved && frame.names.find(q => q.key === draft); $('keep').hidden = !t; if (t) { // on the far side of the text from the line, clear of its ends, or beside it at the edge of the panel
+    const [x, y, u, v] = t.box.map(q => q / k), top = draft.by?.d > 0 ? y + v + 5 : y - 30, fits = top > 2 && top < c.clientHeight - 28; $('keep').style.left = `${fits ? x + u / 2 : x + u + 90 < c.clientWidth ? x + u + 44 : x - 44}px`; $('keep').style.top = `${fits ? top : y - 1}px`; }
 });
 new ResizeObserver(paint).observe($('secbox'));
 for (const id of ['palette', 'gain', 'l-sea', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
@@ -316,7 +337,7 @@ addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('
 for (const b of all('[data-tool]')) b.onclick = () => setTool(tool === b.dataset.tool ? '' : b.dataset.tool);
 /** Dragging on a section does nothing until a tool is chosen. */
 function setTool(t) { tool = t; $('sec').classList.toggle('armed', !!t); for (const q of all('[data-tool]')) q.setAttribute('aria-pressed', q.dataset.tool === t); }
-function marks() { $('full').hidden = !now?.crop; $('clear').hidden = !now?.labels.length && !now?.measures.length; }
+function marks() { $('full').disabled = !now?.crop; $('clear').disabled = !now?.labels.length && !now?.measures.length; }
 /** Widens a view to fill the panel at one scale along and down, as far as the line and its depths go. */
 function fill(l, c) {
   const e = $('sec'), shape = Math.max(0.2, (e.clientWidth - 72) / Math.max(1, e.clientHeight - 50)), w = c.b - c.a, h = c.to - c.from, W = Math.min(l.length, Math.max(w, h * shape)), H = Math.min(deepest(l), Math.max(h, w / shape));
@@ -334,52 +355,73 @@ function under(e, clamp) {
   if (clamp) { x = Math.max(frame.l, Math.min(frame.l + frame.w, x)); y = Math.max(frame.t, Math.min(frame.t + frame.h, y)); } else if (x < frame.l || y < frame.t || x > frame.l + frame.w || y > frame.t + frame.h) return null;
   return { m: frame.m(x), d: frame.d(y), x: x / k, y: y / k };
 }
-let from = null, grab = null;
+let from = null, grab = null, pan = null;
 /** The label or measurement under the pointer. */
 function itemAt(e) { const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return now?.image && frame?.names.findLast(({ box: b, ...q }) => (x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3]) || Math.hypot(q.x - x, q.y - y) < 8 * k); }
+/** The end of a measurement, or the point of a label, under the pointer. */
+function endAt(e) { const over = itemAt(e); const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; if (over && !over.key.a) return !tool && Math.hypot(over.x - x, over.y - y) < 9 * k ? { key: over.key, end: 'point' } : null; for (const { key, ends } of now?.image && frame ? [...frame.names].reverse() : []) { const i = ends ? ends.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 11 * k) : -1; if (i >= 0) return { key, end: 'ab'[i] }; } return null; }
+/** A point pulled level with, or straight below, the other end when it is nearly there. */
+function square(o, p) { const k = frame.k, x = Math.abs(frame.x(o.m) - frame.x(p.m)), y = Math.abs(frame.y(o.d) - frame.y(p.d)); return { ...p, ...(y < 6 * k && x > 4 * y && { d: o.d }), ...(x < 6 * k && y > 4 * x && { m: o.m }) }; }
+const fitIn = (a, b, hi) => { const w = Math.min(b - a, hi); a = Math.max(0, Math.min(hi - w, a)); return [a, a + w]; };
+/** Moves a zoomed view r by metres along and down, as far as the ends of the line. */
+function shift(r, m, d) { const [a, b] = fitIn(r.a + m, r.b + m, now.length), [from, to] = fitIn(r.from + d, r.to + d, deepest(now)); crop({ ...r, a, b, from, to }); }
+/** The same, by pixels. */
+const slide = (r, x, y) => shift(r, x * frame.k / frame.w * (r.b - r.a), y * frame.k / frame.h * (r.to - r.from));
+/** Shows k times as much of the line around a point. */
+function zoomAt(p, k) {
+  const r = { ...range() }, z = (v, lo, hi) => [v - (v - lo) * k, v + (hi - v) * k]; if ((r.b - r.a) * k < 0.5 && k < 1) return; [r.a, r.b] = fitIn(...z(p.m, r.a, r.b), now.length); [r.from, r.to] = fitIn(...z(p.d, r.from, r.to), deepest(now));
+  crop(r.b - r.a >= now.length * 0.999 && r.to - r.from >= home[1] - home[0] ? null : r);
+}
 const middle = q => q.a ? { m: (q.a.m + q.b.m) / 2, d: (q.a.d + q.b.d) / 2 } : q;
 // A new measurement is temporary. It goes when you measure again, press Escape or change line, unless it is kept.
 $('k-keep').onclick = () => { if (draft) now.measures.push(draft); draft = null; marks(); paint(); };
 $('k-drop').onclick = () => { draft = null; paint(); };
 /** A measurement started from the menu: it follows the pointer until the next click. */
 let anchor = null;
+/** A label whose point follows the pointer until the next click. Escape puts it back. */
+let carried = null;
+function carry(q, back) { if (carried && back) Object.assign(carried.q, carried.was); if (carried && !q) showSide(); carried = q && { q, was: spotOf(q) }; $('sec').classList.toggle('armed', !!q || !!tool); paint(); }
 function hang(p) { if (p || anchor) draft = null; anchor = p && { l: now, p }; $('sec').classList.toggle('armed', !!p || !!tool); paint(); }
 $('sec').onpointerdown = e => {
   const p = under(e); if (!p || e.button || e.ctrlKey) return;
-  if (anchor) { const a = anchor; hang(null); if (a.l === now) { draft = { a: spotOf(a.p), b: spotOf(p) }; paint(); } return; }
+  if (carried) return carry(null);
+  if (anchor) { const a = anchor; hang(null); if (a.l === now) { draft = { a: spotOf(a.p), b: spotOf(square(a.p, p)) }; paint(); } return; }
+  const end = (!tool || tool === 'measure') && endAt(e); if (end) { grab = { ...end, x: e.clientX, y: e.clientY, was: end.end === 'point' ? spotOf(end.key) : { ...end.key[end.end] } }; $('sec').setPointerCapture(e.pointerId); return; }
   if (tool === 'zoom' || tool === 'measure') { from = p; $('sec').setPointerCapture(e.pointerId); return; }
-  const q = !tool && itemAt(e); if (q) { grab = { ...q, p, x: e.clientX, y: e.clientY, was: q.key.a ? { m: 0, d: 0, ...q.key.by } : { m: frame.m(q.cx), d: frame.d(q.cy) } }; $('sec').setPointerCapture(e.pointerId); }
+  const q = !tool && itemAt(e); if (q) { grab = { ...q, p, x: e.clientX, y: e.clientY, was: q.key.a ? { m: 0, d: 0, ...q.key.by } : { m: frame.m(q.cx), d: frame.d(q.cy) } }; $('sec').setPointerCapture(e.pointerId); return; }
+  if (!tool && now.crop) { pan = { x: e.clientX, y: e.clientY, r: { ...now.crop } }; $('sec').setPointerCapture(e.pointerId); }
 };
 $('sec').onpointermove = e => {
+  if (pan) { $('sec').style.cursor = 'grabbing'; $('tip').style.display = 'none'; showSpot(null); slide(pan.r, pan.x - e.clientX, pan.y - e.clientY); return; }
   if (grab) {
     if (!grab.moved && Math.hypot(e.clientX - grab.x, e.clientY - grab.y) < 4) return; grab.moved = true; const q = grab.key, k = frame.k, m = grab.was.m + (e.clientX - grab.x) * k / frame.w * (range().b - range().a), d = grab.was.d + (e.clientY - grab.y) * k / frame.h * (range().to - range().from);
+    if (grab.end) { const r = range(), at = (v, lo, hi) => Math.max(lo, Math.min(hi, v)); if (grab.end === 'point') Object.assign(q, { m: at(m, r.a, r.b), d: at(d, r.from, r.to) }); else q[grab.end] = spotOf(square(q[grab.end === 'a' ? 'b' : 'a'], { m: at(m, r.a, r.b), d: at(d, r.from, r.to) })); $('tip').style.display = 'none'; paint(); return; }
     // A measurement moves straight off its line: up and down, or sideways if it is a tall one.
     if (!q.a) q.at = { m, d }; else { const tall = Math.abs(frame.y(q.a.d) - frame.y(q.b.d)) > Math.abs(frame.x(q.a.m) - frame.x(q.b.m)); q.by = tall ? { m, d: 0 } : { m: 0, d }; } paint(); return;
   }
   const p = under(e, from), t = $('tip'); t.style.display = p && !from ? 'block' : 'none'; showSpot(p); if (!p) return;
-  if (anchor) { if (anchor.l !== now) return hang(null); draft = { a: anchor.p, b: p }; t.style.display = 'none'; paint(); return; }
-  if (from && tool === 'measure') { draft = { a: from, b: p }; paint(); return; }
+  if (carried) { Object.assign(carried.q, spotOf(p)); t.style.display = 'none'; paint(); return; }
+  if (anchor) { if (anchor.l !== now) return hang(null); draft = { a: anchor.p, b: square(anchor.p, p) }; t.style.display = 'none'; paint(); return; }
+  if (from && tool === 'measure') { draft = { a: from, b: square(from, p) }; paint(); return; }
   if (from) { const b = $('box').style; b.display = 'block'; b.left = `${Math.min(from.x, p.x)}px`; b.top = `${Math.min(from.y, p.y)}px`; b.width = `${Math.abs(p.x - from.x)}px`; b.height = `${Math.abs(p.y - from.y)}px`; return; }
-  const on = !tool && itemAt(e); $('sec').style.cursor = on ? 'grab' : ''; $('sec').title = on && on.key !== draft ? 'Drag to move it. Click to change or remove it.' : ''; if (on) { t.style.display = 'none'; return; }
+  const end = (!tool || tool === 'measure') && endAt(e), on = end || (!tool && itemAt(e)); $('sec').style.cursor = end ? 'pointer' : on ? 'move' : !tool && now.crop ? 'grab' : ''; $('sec').title = end ? end.end === 'point' ? 'Drag to move the point' : 'Drag this end to adjust it' : on && on.key !== draft ? 'Drag to move it. Click to change or remove it.' : ''; if (on) { t.style.display = 'none'; return; }
   t.textContent = `${p.m.toFixed(1)} m along, ${p.d.toFixed(2)} m deep`; t.style.left = `${Math.min(p.x + 14, $('sec').clientWidth - 170)}px`; t.style.top = `${Math.min(p.y + 14, $('sec').clientHeight - 26)}px`;
 };
 $('sec').onpointerup = e => {
-  if (grab) { const g = grab; grab = null; if (g.moved) showSide(); else if (g.key !== draft) openMenu(e, now, middle(g.key), g.key); return; }
+  if (pan) { pan = null; $('sec').style.cursor = now.crop ? 'grab' : ''; return; }
+  if (grab) { const g = grab; grab = null; if (g.moved) { showSide(); paint(); } else if (g.key !== draft && !tool) openMenu(e, now, middle(g.key), g.key); return; }
   const p = under(e, true), a = from; from = null; $('box').style.display = 'none'; if (!a || !p) return;
   const w = Math.abs(p.x - a.x), h = Math.abs(p.y - a.y);
-  if (tool === 'measure') { draft = null; if (Math.hypot(w, h) > 4) draft = { a: spotOf(a), b: spotOf(p) }; paint(); return; }
-  if (Math.max(w, h) < 8) return; const r = range();
+  if (tool === 'measure') { draft = null; if (Math.hypot(w, h) > 4) draft = { a: spotOf(a), b: spotOf(square(a, p)) }; paint(); return; }
+  if (Math.max(w, h) < 8) return; setTool(''); const r = range();
   // A thin drag crops one way only.
   crop({ a: w < 12 ? r.a : Math.min(a.m, p.m), b: w < 12 ? r.b : Math.max(a.m, p.m), from: h < 12 ? r.from : Math.min(a.d, p.d), to: h < 12 ? r.to : Math.max(a.d, p.d) });
 };
-$('sec').onpointercancel = () => { from = draft = grab = null; $('box').style.display = 'none'; paint(); };
+$('sec').onpointercancel = () => { from = draft = grab = pan = null; $('box').style.display = 'none'; paint(); };
 $('sec').onpointerleave = () => { $('tip').style.display = 'none'; showSpot(null); };
 $('sec').addEventListener('wheel', e => {
-  const p = under(e); if (!p) return; e.preventDefault(); const r = { ...range() }, deep = deepest(now), fitIn = (a, b, lo, hi) => { const w = Math.min(b - a, hi - lo); a = Math.max(lo, Math.min(hi - w, a)); return [a, a + w]; };
-  if (e.ctrlKey || e.metaKey) { const k = Math.exp(Math.max(-40, Math.min(40, e.deltaY)) * 0.01), z = (v, lo, hi) => [v - (v - lo) * k, v + (hi - v) * k]; if ((r.b - r.a) * k < 0.5 && k < 1) return; [r.a, r.b] = z(p.m, r.a, r.b); [r.from, r.to] = z(p.d, r.from, r.to); }
-  else { if (!now.crop) return; const x = e.deltaX / frame.w * frame.k * (r.b - r.a), y = e.deltaY / frame.h * frame.k * (r.to - r.from); r.a += x; r.b += x; r.from += y; r.to += y; }
-  [r.a, r.b] = fitIn(r.a, r.b, 0, now.length); [r.from, r.to] = fitIn(r.from, r.to, 0, deep);
-  crop(r.b - r.a >= now.length * 0.999 && r.to - r.from >= home[1] - home[0] ? null : r);
+  const p = under(e); if (!p) return; e.preventDefault();
+  if (e.ctrlKey || e.metaKey) zoomAt(p, Math.exp(Math.max(-40, Math.min(40, e.deltaY)) * 0.01)); else if (now.crop) slide({ ...now.crop }, e.deltaX, e.deltaY);
 }, { passive: false });
 $('sec').onclick = e => {
   const p = under(e); if (tool !== 'label' || !p || $('secbox').querySelector(':scope>input')) return;
@@ -390,16 +432,16 @@ $('sec').onclick = e => {
 
 // Right-click on a section: type a label straight away, or pick one of the others. On a label, change or remove it.
 let shut = null;
-$('sec').oncontextmenu = e => {
-  const q = itemAt(e), on = q?.key === draft ? null : q?.key, p = on ? middle(on) : under(e); if (!p) return; e.preventDefault(); openMenu(e, now, p, on);
-};
+press($('sec'), e => itemAt(e) || under(e), (k, e) => {
+  from = grab = pan = null; const q = itemAt(e), on = q?.key === draft ? null : q?.key, p = on ? middle(on) : under(e); if (p) openMenu(e, now, p, on);
+}, () => !tool && !anchor && !carried);
 const dropMark = (l, q) => { l.labels = l.labels.filter(k => k !== q); l.measures = l.measures.filter(k => k !== q); marks(); paint(); };
 /** The menu for a point on a line, or for the label or measurement there. */
 function openMenu(e, l, { m, d }, item) {
   shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
   const p = { m, d }, menu = $('menu'), form = $('m-form'), text = $('m-text'), [east, north, lon, lat] = place(l, p.m), ruled = !!item?.a, here = view() === 'lines' && l === now;
   const type = () => { form.hidden = false; $('m-add').hidden = true; text.focus(); text.select(); };
-  form.hidden = !item; $('m-add').hidden = !!item; $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item;
+  form.hidden = !item; $('m-add').hidden = !!item; $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item; $('m-point').hidden = !here || !item || ruled;
   text.value = item?.text || ''; text.placeholder = ruled ? 'Name it' : 'Label'; $('m-place').hidden = ruled; $('m-deep').textContent = `${p.d.toFixed(2)} m deep, ${p.m.toFixed(1)} m along`; $('m-ll').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`; $('m-en').textContent = `${east.toFixed(1)}, ${north.toFixed(1)}`; menu.hidden = false;
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; if (item) type(); else menu.focus();
   shut = keep => { shut = null; menu.hidden = true; const t = text.value.trim(); if (!keep || form.hidden) return; if (ruled) { if (t) item.text = t; else delete item.text; } else if (!t) return; else if (item) item.text = t; else l.labels.push({ ...p, text: t }); marks(); paint(); };
@@ -407,6 +449,7 @@ function openMenu(e, l, { m, d }, item) {
   $('m-remove').onclick = () => { shut?.(false); dropMark(l, item); };
   // Typing with the menu open starts a label.
   menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (form.hidden && k.key.length === 1 && k.key !== ' ' && !k.ctrlKey && !k.metaKey && !k.altKey) type(); };
+  $('m-point').onclick = () => { shut?.(true); carry(item); };
   $('m-ruler').onclick = () => { shut?.(true); hang(p); };
   $('m-zoom').onclick = () => {
     shut?.(true); const r = range(), w = Math.max(0.5, (r.b - r.a) / 3), h = Math.max(0.2, (r.to - r.from) / 3), a = Math.max(0, Math.min(l.length - w, p.m - w / 2)), d = Math.max(r.from, Math.min(r.to - h, p.d - h / 2)); crop({ a, b: a + w, from: d, to: d + h });
@@ -429,7 +472,7 @@ async function forFigure(k, wide) {
   return { image, options: o };
 }
 const openSaver = makeSaver({
-  map: () => map, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, ruleText, spans: () => spans, labels: named, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
+  map: () => map, maplibre: () => maplibregl, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, ruleText, spans: () => spans, labels: named, lineLabels: () => now?.labels || [], cropNow: () => now?.crop && { ...now.crop }, shift, zoomAt, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
   hasPhoto: () => map?.getLayoutProperty('photo', 'visibility') !== 'none', hasSea: () => !!seaMap, photoIn3D: () => !$('g-credit').hidden,
   figures: () => figures, listed: () => showSide(), recipe, look, see, line: () => now && stem(now.name), lineName: () => now && { text: called(now), file: stem(now.name) }, lineIn3D: () => sectioned() && $('s-fence').checked, called: k => ({ section: capital(called(now)), map: 'Map', both: `Map and ${called(now)}`, site: '3D view' }[k]),
   name: (kind, own) => own ? `${slug(siteName())}_${slug(own)}.png` : `${slug(siteName())}_${{ section: slug(now?.run || ''), map: 'map', both: `map_${slug(now?.run || '')}`, site: '3d' }[kind]}.png`,
@@ -439,10 +482,12 @@ $('save-open').onclick = () => openSaver(); $('newfigure').onclick = () => openS
 
 // ---- side panel ---------------------------------------------------------
 // The lines, every label on them and the figures saved so far.
-let sideWas = '';
+let sideWas = ''; const seen = new WeakMap(); let count = 0;
+/** A number for each thing listed, so a row is made again when its thing is replaced by another that reads the same. */
+const nth = o => { if (!seen.has(o)) seen.set(o, ++count); return seen.get(o); };
 for (const b of all('[data-side]')) b.onclick = () => { for (const q of all('[data-side]')) q.setAttribute('aria-pressed', q === b); $('list').hidden = b.dataset.side !== 'lines'; $('labels').hidden = b.dataset.side !== 'labels'; $('figures').hidden = b.dataset.side !== 'figures'; showSide(); };
 function showSide() {
-  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q]), figures.map(f => [f.name, f.kind, f.line])]); if (key === sideWas) return; sideWas = key;
+  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q, nth(q)]), figures.map(f => [f.name, f.kind, f.line, nth(f)])]); if (key === sideWas) return; sideWas = key;
   const row = (text, small, here, open, remove, menu) => {
     const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('span'), x = document.createElement('button'); s.textContent = small; b.append(text, s); b.onclick = open;
     x.className = 'x'; x.textContent = '×'; x.title = 'Remove'; x.setAttribute('aria-label', `Remove ${text}`); x.onclick = remove; if (menu) li.oncontextmenu = e => { e.preventDefault(); menu(e); }; li.append(b, x); if (here) { li.setAttribute('aria-current', true); li.title = 'On the line you have open'; } return li;
@@ -482,7 +527,7 @@ function recipe(f) {
 /** Puts a saved figure's line, settings and view back on screen. */
 async function see(f, closer) {
   const mine = () => lines.find(l => stem(l.name) === f.line); if (!mine() && f.kind !== 'site') throw new Error(`This figure needs ${f.line}, which is not open`);
-  { const t = { ...START, ...f.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
+  { const t = { ...base(), ...f.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (f.off && !isCut()) { const off = new Set(f.off); if (lines.some(l => l.on === off.has(stem(l.name)))) { for (const l of lines) l.on = !off.has(stem(l.name)); crossMap = null; listLines(); paintTracks(); } }
   const had = settings(); setAll(Object.fromEntries(Object.entries(f.settings).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
   if (f.depths) home = [...f.depths]; const l = mine(); if (l) { if (f.kind !== 'site') l.crop = f.crop && { ...f.crop }; pick(l); }
@@ -490,13 +535,20 @@ async function see(f, closer) {
   if (f.kind === 'site') { await go('site'); for (let t = 0; !$('busy').hidden && t < 1200; t++) await new Promise(r => setTimeout(r, 50)); if (site && f.eye) site.eye = f.eye; return; }
   await go('lines'); await mapReady; const m = f.map; if (m) map.jumpTo({ center: m.at && fit ? fit.ll(...m.at) : m.ll || map.getCenter(), zoom: m.zoom - closer(), bearing: m.bearing, pitch: m.pitch });
 }
+const nums = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite) ? v : null;
+/** Where things were dragged to in a figure. */
+function readMoved(v) {
+  const pair = q => nums(q, 2);
+  const each = (o, f) => Object.fromEntries(Object.entries(o || {}).map(([k, q]) => [k, f(q)]).filter(q => q[1])), spot = q => Number.isFinite(q?.m) && Number.isFinite(q?.d) ? spotOf(q) : null, out = { labels: each(v.labels, spot), measures: each(v.measures, spot), places: each(v.places, pair), names: each(v.names, pair) };
+  for (const k in out) if (!Object.keys(out[k]).length) delete out[k]; return out;
+}
 /** A figure from a workspace file, with anything out of range dropped. */
 function readFigure(q) {
-  const num = (v, a, b, or) => Number.isFinite(v) && v >= a && v <= b ? v : or, nums = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite) ? v : null, text = (t, n) => typeof t === 'string' ? t.slice(0, n) : '';
+  const num = (v, a, b, or) => Number.isFinite(v) && v >= a && v <= b ? v : or, text = (t, n) => typeof t === 'string' ? t.slice(0, n) : '';
   if (!q || !['section', 'map', 'both', 'site'].includes(q.kind)) return null; const c = q.crop, m = q.map, e = q.eye;
   return {
     name: text(q.name, 90) || 'Figure', kind: q.kind, w: num(q.w, 4, 60, 17), h: num(q.h, 3, 60, 12), dpi: [150, 300, 600].includes(q.dpi) ? q.dpi : 300, text: num(q.text, 5, 20, 8), title: text(q.title, 120), ticks: Object.fromEntries(Object.entries(q.ticks || {}).map(([k, v]) => [k, !!v])),
-    import: { ...q.import }, settings: { ...q.settings }, depths: nums(q.depths, 2)?.[1] > q.depths?.[0] ? q.depths : null, sea: q.sea !== false, slice: num(q.slice, 0, 2, 0), ...(Array.isArray(q.off) && { off: q.off.map(String) }), line: text(q.line, 300),
+    import: { ...q.import }, settings: { ...q.settings }, depths: nums(q.depths, 2)?.[1] > q.depths?.[0] ? q.depths : null, sea: q.sea !== false, slice: num(q.slice, 0, 2, 0), ...(Array.isArray(q.off) && { off: q.off.map(String) }), ...(q.moved && { moved: readMoved(q.moved) }), ...(Array.isArray(q.only) && { only: q.only.map(t => text(String(t), 200)) }), line: text(q.line, 300),
     crop: c && nums([c.a, c.b, c.from, c.to], 4) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null,
     map: m && (nums(m.at, 2) || (nums(m.ll, 2) && Math.abs(m.ll[1]) <= 90)) ? { ...(nums(m.at, 2) ? { at: m.at } : { ll: m.ll }), zoom: num(m.zoom, 0, 30, 18), bearing: num(m.bearing, -360, 360, 0), pitch: num(m.pitch, 0, 85, 0) } : null,
     eye: e && nums(e.from, 3) && nums(e.at, 3) ? { set: ['home', 'top', 'side'].includes(e.set) ? e.set : '', from: e.from, at: e.at } : null,
@@ -575,7 +627,7 @@ function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* 
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite); saved = null; let hit = 0;
-  { const t = { ...START, ...w.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
+  { const t = { ...base(), ...w.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (isCut()) {
     if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
     for (const q of w.drawn || []) if (q.path?.length > 1 && ok(...q.path.flat()) && !lines.some(l => l.name === q.name)) lines.push(makeCut(String(q.name), q.path, true));
@@ -621,6 +673,7 @@ function busiest() {
   return [x[0], y[0], x[1], y[1]];
 }
 async function drawMap() {
+  await mapCode();
   const b = new maplibregl.LngLatBounds(), a = isCut() ? volume.info.area : fit && lines.some(l => l.on) ? stock ? area('site') : busiest() : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * (stock ? 0 : 0.06);
   if (a?.every(Number.isFinite)) { b.extend(fit.ll(a[0] - m, a[1] - m)); b.extend(fit.ll(a[2] + m, a[3] + m)); } else for (const l of lines) for (const f of l.fixes) b.extend([f[1], f[2]]);
   const padding = isCut() ? { top: 84, bottom: 34, left: 20, right: 20 } : 20, photo = () => map.setLayoutProperty('photo', 'visibility', isCut() && local ? 'none' : 'visible');
@@ -644,9 +697,10 @@ async function drawMap() {
   map.addLayer({ id: 'spot', type: 'circle', source: 'spot', paint: { 'circle-radius': 6, 'circle-color': O, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
   map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring && !drawing) pick(l); });
   map.on('mouseenter', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = ''; });
-  let a0 = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); a0 = at(e); } }, over = e => { if (a0) paintRules([a0, at(e)]); }, up = e => { if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); };
+  map.addLayer({ id: 'rule3', type: 'circle', source: 'rule', paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#17202a', 'circle-stroke-width': 2 } });
+  let a0 = null, held = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); held = endOn(e); if (!held) a0 = at(e); } }, over = e => { if (held) { held.r[held.i] = at(e); paintRules(); return; } if (measuring && !a0) map.getCanvas().style.cursor = endOn(e) ? 'pointer' : 'crosshair'; if (a0) paintRules([a0, at(e)]); }, up = e => { if (held) { held = null; return; } if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); };
   map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
-  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => $('m-labels').checked ? named().map(q => ({ ...q, ...map.project(q.at.slice(2)) })) : [], k => !measuring && !drawing && toLabel(k), labelMenu);
+  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => $('m-labels').checked ? named().map(q => ({ ...q, ...map.project(q.at.slice(2)) })) : [], k => !measuring && !drawing && toLabel(k), labelMenu, () => tags.filter(t => t.getElement().isConnected).map(t => { const p = map.project(t.getLngLat()), e = t.getElement(); return [p.x - e.offsetWidth / 2 - 2, p.y - 8 - e.offsetHeight, e.offsetWidth + 4, e.offsetHeight + 4]; }));
   map.on('render', mapNames); ready(); photo(); paintTracks(); paintNow(); showNames();
 }
 // Labels from the sections, on the map and in the 3D. Lines left out of the 3D keep theirs to themselves, unless one is open.
@@ -666,10 +720,12 @@ let spot = null; function showSpot(p) { if (!p && !spot) return; spot = p; spotA
 let measuring = false, drawing = false, tags = [];
 const distance = ([a, b]) => new maplibregl.LngLat(...a).distanceTo(new maplibregl.LngLat(...b));
 function ruleText(r) { const [a, b] = r, w = Math.cos(a[1] * Math.PI / 180), d = distance(r), t = (Math.atan2((b[0] - a[0]) * w, b[1] - a[1]) * 180 / Math.PI + 360) % 360; return `${d < 100 ? d.toFixed(2) : d.toFixed(0)} m, ${String(Math.round(t) % 360).padStart(3, '0')}°`; }
+/** The end of a measurement under the pointer on the map. */
+function endOn(e) { if (!measuring) return null; for (const r of spans) { const i = r.findIndex(q => { const p = map.project(q); return Math.hypot(p.x - e.point.x, p.y - e.point.y) < 11; }); if (i >= 0) return { r, i }; } return null; }
 function paintRules(extra) {
   const r = extra ? [...spans, extra] : spans; map.getSource('rule').setData(FC(r.map(q => LINE(q))));
   while (tags.length > r.length) tags.pop().remove();
-  r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); });
+  r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); }); mapNames?.();
 }
 function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
 $('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
@@ -785,10 +841,9 @@ const ensureVolume = latest(async () => {
   if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
   await inTurn(async () => {
   const { a, spec, key } = volumePlan(on); if (opened !== was) return; if (volume?.key === key) return busy();
-  if (!volume) busy('Building 3D');
+  const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5); if (!volume) busy(made ? 'Loading 3D' : 'Building 3D');
   try {
     // An example brings its 3D ready made, for its own lines at the usual settings.
-    const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5);
     if (made) await setVolume(await ask('load', { file: stock.file }), siteName(), 'lines', key);
     else {
       const info = await grid(on, spec); if (!info) return; info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key);
@@ -812,7 +867,7 @@ const openVolume = attempt(async (files, name) => {
 });
 const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => ask('ascii', { files: volumeFiles, unit: tuned.unit, cell: tuned.cell, pick: tuned.pick / 100 });
 async function setVolume(info, name, source, key, again) {
-  if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => sectioned() ? named() : [], drawn: () => siteNames?.() }); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-labels').checked ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
+  await siteCode(); if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => sectioned() ? named() : [], drawn: () => siteNames?.() }); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-labels').checked ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   weak = 256; hist = new Uint32Array(await ask('histogram', { top: DEEP[0], bottom: DEEP[1] })); refined = ''; full = false;
@@ -977,17 +1032,21 @@ const retune = latest(async () => {
 });
 for (const e of all('[data-tune]')) e.addEventListener('change', retune);
 $('use-offset').onclick = () => { const [a, r] = stock.offset; all('[data-tune=ahead]')[0].value = a; all('[data-tune=right]')[0].value = r; retune(); };
-function openHow(on) {
-  if (on === !$('how').hidden) return; $('how').hidden = !on; $('how-open').setAttribute('aria-expanded', on); $('how').style.top = `${document.querySelector('header').offsetHeight}px`; document.body.classList.toggle('how', on); if (on) tellHow();
+const howOn = () => document.body.classList.contains('how');
+function openHow(on, still = false) {
+  const e = $('how'); if (on === howOn()) return; e.style.top = `${document.querySelector('header').offsetHeight}px`; $('how-open').setAttribute('aria-expanded', on);
+  // It slides, so it stays on the page until it is out of sight.
+  if (on) { e.hidden = false; tellHow(); e.offsetWidth; } document.body.classList.toggle('still', still); document.body.classList.toggle('how', on);
+  if (!on) Promise.allSettled(e.getAnimations().map(a => a.finished)).then(() => { if (!howOn()) e.hidden = true; });
 }
-/** Opens the panel the first time files are dropped in, where there is room for it. */
+/** Opens the panel the first time files are dropped in, where there is room for it. It does not slide then, so the map fits the space it ends up with. */
 let offered = false;
-function offerHow() { if (!offered && innerWidth > 700) openHow(true); offered = true; }
-$('how-open').onclick = () => openHow($('how').hidden); $('how-close').onclick = () => { openHow(false); $('how-open').focus(); };
+function offerHow() { if (!offered && innerWidth > 700) openHow(true, true); offered = true; }
+$('how-open').onclick = () => openHow(!howOn()); $('how-close').onclick = () => { openHow(false); $('how-open').focus(); };
 $('how').onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); openHow(false); $('how-open').focus(); } };
 $('how').querySelector('form').onsubmit = e => e.preventDefault();
 $('how-reset').onclick = attempt(async () => {
-  chosen = false; $('hf').value = 0; $('b-cell').value = 0.1; $('b-reach').value = 0.6; $('b-area').value = stock ? 'site' : 'all'; if (Object.keys(START).some(k => tuned[k] !== START[k])) await importAgain({ ...START }); setWay(startWay()); $('hf').dispatchEvent(new Event('input')); if (view() === 'site') ensureVolume();
+  chosen = false; $('hf').value = 0; $('b-cell').value = 0.1; $('b-reach').value = 0.6; $('b-area').value = stock ? 'site' : 'all'; if (Object.keys(START).some(k => tuned[k] !== base()[k])) await importAgain(base()); setWay(startWay()); $('hf').dispatchEvent(new Event('input')); if (view() === 'site') ensureVolume();
 });
 /** Reads the same files again with other settings. Labels, measurements and zooms stay with the echoes they were put on. */
 async function importAgain(t) {
@@ -1014,7 +1073,7 @@ async function importAgain(t) {
 // ---- keys ---------------------------------------------------------------
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
-  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (drawing) setDrawing(false); else if (anchor) hang(null); else if (draft) { draft = null; paint(); } else if (tool) setTool(''); else if (now?.crop) crop(null); }
+  if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (drawing) setDrawing(false); else if (carried) carry(null, true); else if (anchor) hang(null); else if (draft) { draft = null; paint(); } else if (tool) setTool(''); else if (now?.crop) crop(null); }
   if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
   const by = /Down|Right/.test(e.key) ? 1 : -1;
   if (view() === 'lines') { e.preventDefault(); step(by); }
@@ -1032,21 +1091,34 @@ addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], 
 const stamp = new URL(import.meta.url).search;
 const there = p => ({ url: new URL(`examples/${p}`, location.href).href });
 /** Opens straight away from small files. Each line's own data arrives when it is needed. */
-const openExample = attempt(async x => {
-  say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url + stamp); if (!r.ok) throw new Error('Could not download the example');
-  const list = await r.json(), named = await (await fetch(there(x.labels).url + stamp)).json(); await tune(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
-  lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {})); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean));
-  // Its 3D comes ready made for the ground around the wreck, at its own settings.
-  $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset };
-  setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level'];
-  openLines(x.start); say(''); stock.key = volumeKey();
-  const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
-  await drawMap(); await seen; await gridSea(); await settle(); ensureVolume();
-});
-setWay(startWay()); showTuned();
+async function openExample(x) {
+  $('source').hidden = false; const [list, named] = await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp)]);
+  await tune({ ahead: x.offset[0], right: x.offset[1] }); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; early = true;
+  try {
+    lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {}), { ready: readyAt(x, l.name) }); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean));
+    // Its 3D comes ready made for the ground around the wreck, at its own settings.
+    $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset };
+    setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level']; stock.filters = filterKey();
+    openLines(x.start); document.body.classList.remove('opening'); say(''); stock.key = volumeKey();
+    const seen = ask('seabed', { file: there(x.seabed + stamp) }).then(() => { sea = true; });
+    await drawMap(); $('mapwrap').classList.remove('waiting'); await seen; await gridSea();
+  } finally { early = false; pump(); }
+  await settle(); ensureVolume();
+}
+const readyAt = (x, name) => there(`${x.folder}/sections/${stem(name)}.gz${stamp}`).url;
+setWay(startWay()); showTuned(); window.started = true;
 // The buttons are part of the page, so it appears all at once. One pressed before this code arrived is disabled, and opens now.
-listed = fetch(`examples/index.json${stamp}`).then(r => { if (!r.ok) throw new Error('Could not download the example'); return r.json(); }); listed.catch(() => {});
+listed = small(there(`index.json${stamp}`).url); listed.catch(() => {});
 for (const b of $('examples').children) {
-  b.onclick = attempt(async () => { b.disabled = true; try { await openExample((await listed).find(x => x.name === b.textContent)); } finally { b.disabled = false; } });
+  b.onclick = async () => {
+    b.disabled = true; opening(b);
+    try { await openExample((await listed).find(x => x.name === b.textContent)); }
+    catch (e) { console.error(e); say(e.message, true); if (!lines.length) { show('start'); $('source').hidden = true; } } finally { b.disabled = false; document.body.classList.remove('opening'); $('mapwrap').classList.remove('waiting'); }
+  };
   if (b.disabled) b.onclick();
 }
+// What comes next is fetched while the first page is read, smallest first.
+(async () => {
+  for (const x of await listed) await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp), small(readyAt(x, `${x.first}.sbpk`), 'blob')]);
+  await fetch(`sbp.wasm${stamp}`).then(r => r.blob()); await mapCode(); await siteCode();
+})().catch(() => {});

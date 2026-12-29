@@ -22,3 +22,5 @@ export function colour(p, t) {
   const f = Math.max(0, Math.min(1, t)) * (p.length - 1), i = Math.min(p.length - 2, Math.floor(f)), k = f - i;
   return p[i].map((v, c) => v + (p[i + 1][c] - v) * k);
 }
+/** Skips the darkest end of a palette, which would vanish against a black background. */
+export const onBlack = t => 0.2 + 0.8 * t;

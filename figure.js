@@ -31,7 +31,7 @@ export function drawSection(cv, s, o) {
   const pad = o.bare ? { l: 0, r: 0, t: 0, b: 0 } : { l: 58 * k, r: 14 * k, t: head * k, b: 14 * k }, long = o.b - o.a; let w = W - pad.l - pad.r, h = H - pad.t - pad.b;
   if (o.even && !o.bare) { const m = Math.min(w / long, h / (o.to - o.from)), x = w - m * long, y = h - m * (o.to - o.from); w -= x; h -= y; pad.l += x / 2; pad.r += x / 2; pad.t += y / 2; pad.b += y / 2; }
   g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
-  const frame = { ...pad, w, h, names: [], x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
+  const frame = { ...pad, w, h, names: [], plates: [], x: m => pad.l + (m - o.a) / long * w, y: d => pad.t + (d - o.from) / (o.to - o.from) * h, m: x => o.a + (x - pad.l) / w * long, d: y => o.from + (y - pad.t) / h * (o.to - o.from) };
   const pw = Math.max(1, Math.round(w)), ph = Math.max(1, Math.round(h)), im = g.createImageData(pw, ph), px = new Uint32Array(im.data.buffer);
   const p = palettes[o.palette], ref = o.ref * 10 ** -o.gain, lut = new Uint32Array(256), blank = o.bare ? 0 : 0xffffffff, top = Math.max(ref, o.hide * 2);
   for (let i = 0; i < 256; i++) { const t = strength[i]; if (t < o.hide || !i) { lut[i] = blank; continue; } const [r, q, b] = (o.palette === 'report15' ? reportColour(t * 10 ** o.gain * (o.fixed ? 1 : REPORT_REF / o.ref)) : colour(p, Math.min(1, (t - o.hide) / (top - o.hide)))).map(Math.round); lut[i] = (255 << 24 | b << 16 | q << 8 | r) >>> 0; }
@@ -56,42 +56,51 @@ export function drawSection(cv, s, o) {
     g.fillStyle = '#17202a'; g.textAlign = 'right'; g.fillText(`${d > 0.004 ? '−' : ''}${Math.abs(+d.toFixed(2))} m`, pad.l - 7 * k, y);
   }
   g.strokeStyle = '#17202a'; g.strokeRect(pad.l, pad.t, w, h);
-  if (show.ends) { g.textAlign = 'left'; g.fillText(`← ${compass(o.bearing + 180)}`, pad.l, pad.t - 18 * k); g.textAlign = 'right'; g.fillText(`${compass(o.bearing)} →`, pad.l + w, pad.t - 18 * k); }
-  g.textAlign = 'center'; g.font = `600 ${14 * k}px system-ui, sans-serif`; if (o.title) g.fillText(o.title, pad.l + w / 2, pad.t - 18 * k);
+  let room = w; if (show.ends) { room -= 2 * Math.max(...[180, 0].map(q => g.measureText(`← ${compass(o.bearing + q)}`).width)) + 20 * k; g.textAlign = 'left'; g.fillText(`← ${compass(o.bearing + 180)}`, pad.l, pad.t - 18 * k); g.textAlign = 'right'; g.fillText(`${compass(o.bearing)} →`, pad.l + w, pad.t - 18 * k); }
+  g.textAlign = 'center'; g.font = `600 ${14 * k}px system-ui, sans-serif`; if (o.title) {
+    // A long title is set smaller to fit between the ends. If that is not enough it loses the site's name, and after that it is cut short.
+    let t = o.title, wide = g.measureText(t).width; const run = t.split(', ').pop(); if (wide * 0.75 > room && run !== t) { t = `${run[0].toUpperCase()}${run.slice(1)}`; wide = g.measureText(t).width; } if (wide > room) { const s = Math.max(0.75, room / wide); g.font = `600 ${14 * k * s}px system-ui, sans-serif`; while (t.length > 4 && g.measureText(t).width > room) t = `${t.slice(0, -2).trimEnd()}…`; }
+    g.fillText(t, pad.l + w / 2, pad.t - 18 * k);
+  }
   const spans = (o.measures || []).filter(({ a, b, by }) => Math.max(a.m, b.m) + (by?.m || 0) >= o.a && Math.min(a.m, b.m) + (by?.m || 0) <= o.b).map(q => {
     const { a, b, by } = q, at = [[frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], measured(q), by && [frame.x(by.m) - frame.x(0), frame.y(by.d) - frame.y(0)], [pad.l, pad.l + w]], [u, v, , [mx, my] = [0, 0]] = at;
     put.push(rulerBox(g, k, ...at), [Math.min(u[0], v[0]) + mx, Math.min(u[1], v[1]) + my - 5 * k, Math.abs(u[0] - v[0]), Math.abs(u[1] - v[1]) + 10 * k]); return { q, at };
   });
   const inside = (v, a, b) => Math.max(a, Math.min(Math.max(a, b), v)), seen = (o.labels || []).filter(l => l.d >= o.from && l.d <= o.to && l.m >= o.a && l.m <= o.b), broad = l => g.measureText(l.text).width + 14 * k;
   const across = (l, tw) => inside(l.at ? frame.x(l.at.m) : frame.x(l.m), pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k), down = v => inside(v, pad.t + 13 * k, pad.t + h - 13 * k), meets = ([x, y, u, v], e = 0) => put.some(([bx, by, bw, bh]) => bx < x + u + e && bx + bw > x - e && by < y + v + e && by + bh > y - e);
-  g.font = `${12 * k}px system-ui, sans-serif`; for (const l of seen) if (l.at) { const tw = broad(l); put.push([across(l, tw) - tw / 2, down(frame.y(l.at.d)) - 11 * k, tw, 22 * k]); }
+  /** The height of a label moved by hand, above or below its own point if it would cover it. */
+  const level = (l, tw) => { const y = frame.y(l.d), v = down(frame.y(l.at.d)); if (Math.abs(across(l, tw) - frame.x(l.m)) > tw / 2 + 4 * k || Math.abs(v - y) > 16 * k) return v; const up = v <= y ? -1 : 1, t = y + up * 22 * k; return t === down(t) ? t : down(y - up * 22 * k); };
+  g.font = `${12 * k}px system-ui, sans-serif`; for (const l of seen) if (l.at) { const tw = broad(l); put.push([across(l, tw) - tw / 2, level(l, tw) - 11 * k, tw, 22 * k]); }
   /** The first free corner for a box, or the first asked for if all are taken. */
-  const corner = (bw, bh, order) => { const all = order.map(c => [c[1] === 'l' ? pad.l + 10 * k : pad.l + w - bw - 10 * k, c[0] === 'b' ? pad.t + h - bh - 8 * k : pad.t + 8 * k, bw, bh]); return all.find(b => !meets(b)) || all[0]; };
-  if (show.scale) { const bar = nice(long / 7), bw = bar / long * w, spot = corner(bw + 24 * k, 30 * k, ['br', 'bl', 'tr', 'tl']), bx = spot[0] + 12 * k, by = spot[1] + 22 * k; plate(...spot);
+  const corner = (id, bw, bh, order) => { const own = o.places?.[id]; if (own) { const b = [inside(pad.l + own[0] * w, pad.l, pad.l + w - bw), inside(pad.t + own[1] * h, pad.t, pad.t + h - bh), bw, bh]; frame.plates.push({ id, box: b }); return b; } const all = order.map(c => [c[1] === 'l' ? pad.l + 10 * k : pad.l + w - bw - 10 * k, c[0] === 'b' ? pad.t + h - bh - 8 * k : pad.t + 8 * k, bw, bh]); const b = all.find(b => !meets(b)) || all[0]; frame.plates.push({ id, box: b }); return b; };
+  if (show.scale) { const bar = nice(long / 7), bw = bar / long * w, spot = corner('scale', bw + 24 * k, 30 * k, ['br', 'bl', 'tr', 'tl']), bx = spot[0] + 12 * k, by = spot[1] + 22 * k; plate(...spot);
   g.strokeStyle = '#17202a'; g.lineWidth = 1.5 * k; g.beginPath(); g.moveTo(bx, by - 4 * k); g.lineTo(bx, by + 4 * k); g.moveTo(bx, by); g.lineTo(bx + bw, by); g.moveTo(bx + bw, by - 4 * k); g.lineTo(bx + bw, by + 4 * k); g.stroke();
   g.textAlign = 'center'; g.fillStyle = '#17202a'; g.font = `${12 * k}px system-ui, sans-serif`; g.fillText(metres(bar), bx + bw / 2, by - 11 * k); }
-  if (o.seabed) { g.textAlign = 'left'; g.strokeStyle = '#d1007a'; g.lineWidth = 2 * k; const spot = corner(104 * k, 22 * k, ['bl', 'br', 'tl', 'tr']), x = spot[0], y = spot[1] + 14 * k; plate(...spot); g.beginPath(); g.moveTo(x + 8 * k, y - 3 * k); g.lineTo(x + 28 * k, y - 3 * k); g.stroke(); g.fillStyle = '#17202a'; g.fillText('Multibeam', x + 35 * k, y - 2 * k); g.textAlign = 'center'; }
+  if (o.seabed) { g.textAlign = 'left'; g.strokeStyle = '#d1007a'; g.lineWidth = 2 * k; const spot = corner('legend', 104 * k, 22 * k, ['bl', 'br', 'tl', 'tr']), x = spot[0], y = spot[1] + 14 * k; plate(...spot); g.beginPath(); g.moveTo(x + 8 * k, y - 3 * k); g.lineTo(x + 28 * k, y - 3 * k); g.stroke(); g.fillStyle = '#17202a'; g.fillText('Multibeam', x + 35 * k, y - 2 * k); g.textAlign = 'center'; }
   g.textAlign = 'center';
+  // Measurements sit behind the labels, apart from the one being drawn or moved.
+  const measure = list => { g.save(); g.beginPath(); g.rect(pad.l, pad.t, w, h); g.clip(); for (const { q, at } of list) { const { a, b, by } = q, x = by?.m || 0, y = by?.d || 0, box = ruler(g, k, ...at); frame.names.push({ key: q, ends: [a, b].map(p => [frame.x(p.m + x), frame.y(p.d + y)]), x: frame.x((a.m + b.m) / 2 + x), y: frame.y((a.d + b.d) / 2 + y), box }); } g.restore(); g.textAlign = 'center'; };
+  measure(spans.filter(s => s.q !== o.active));
+  const named = [], leads = [], crosses = ([bx, by, bw, bh], u, v, x, y) => { for (let t = 0.05; t < 1; t += 0.05) { const p = u + (x - u) * t, q = v + (y - v) * t; if (p > bx && p < bx + bw && q > by && q < by + bh) return true; } return false; };
+  for (const l of seen) put.push([frame.x(l.m) - 4 * k, frame.y(l.d) - 4 * k, 8 * k, 8 * k]);
   for (const l of seen) {
     const x = frame.x(l.m), y = frame.y(l.d), tw = broad(l), side = y < pad.t + h * 0.6 ? -1 : 1;
-    let lx = across(l, tw), ly = down(l.at ? frame.y(l.at.d) : y + side * 40 * k);
-    // Labels step aside for what is already there, unless they were moved by hand.
+    let lx = across(l, tw), ly = l.at ? level(l, tw) : down(y + side * 40 * k);
+    // Labels take the nearest free spot, clear of each other and of what they point at, unless they were moved by hand.
     if (!l.at) {
-      const home = lx, spots = [0, -0.6, 0.6, -1.1, 1.1].flatMap(over => Array.from({ length: 8 }, (_, n) => [inside(home + over * tw, pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k), y + (n < 4 ? side : -side) * (40 + 26 * (n % 4)) * k]));
-      const spot = spots.find(([u, v]) => v === down(v) && !meets([u - tw / 2, v - 11 * k, tw, 22 * k], 4 * k)); if (spot) [lx, ly] = spot;
+      const was = o.last?.get(l), home = lx, cost = ([u, v, n]) => (n < 0 ? -90 * k : 0) + Math.hypot(u - x, v - y) + ((v < y) === (side < 0) ? 0 : 90 * k) + 120 * k * (named.filter(b => crosses(b, u, v, x, y)).length + leads.filter(q => crosses([u - tw / 2, v - 11 * k, tw, 22 * k], ...q)).length);
+      const spots = [0, -0.3, 0.3, -0.6, 0.6, -1.1, 1.1].flatMap(over => Array.from({ length: 16 }, (_, n) => [inside(home + over * tw, pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k), y + (n < 8 ? side : -side) * (36 + 12 * (n % 8)) * k, n])).concat(was ? [[x + was[0] * k, y + was[1] * k, -1]] : []).filter(([u]) => u === inside(u, pad.l + tw / 2 + 4 * k, pad.l + w - tw / 2 - 4 * k)).filter(([u, v]) => v === down(v) && !meets([u - tw / 2, v - 11 * k, tw, 22 * k], 4 * k));
+      if (spots.length) { [lx, ly] = spots.reduce((a, b) => cost(b) < cost(a) ? b : a); o.last?.set(l, [(lx - x) / k, (ly - y) / k]); }
+      // On screen, one with no room keeps only its dot until there is. A figure always has them all, to be moved by hand.
+      else if (o.last) { g.fillStyle = '#fff'; g.beginPath(); g.arc(x, y, 4 * k, 0, 7); g.fill(); g.fillStyle = '#17202a'; g.beginPath(); g.arc(x, y, 2.5 * k, 0, 7); g.fill(); frame.names.push({ key: l, x, y, cx: x, cy: y, dot: true, box: [x - 7 * k, y - 7 * k, 14 * k, 14 * k] }); continue; }
     }
+    named.push([lx - tw / 2, ly - 11 * k, tw, 22 * k]); leads.push([lx, ly, x, y]);
     if (!l.at) put.push([lx - tw / 2, ly - 11 * k, tw, 22 * k]);
     g.strokeStyle = '#17202a'; g.lineWidth = 1.3 * k; g.beginPath(); g.moveTo(lx, ly); g.lineTo(x, y); g.stroke();
     g.fillStyle = '#17202a'; g.beginPath(); g.arc(x, y, 2.5 * k, 0, 7); g.fill(); frame.names.push({ key: l, x, y, cx: lx, cy: ly, box: [lx - tw / 2, ly - 11 * k, tw, 22 * k] });
   }
-  for (const { key: l, cx, cy, box: b } of frame.names) { g.fillStyle = '#fff'; g.fillRect(...b); g.strokeRect(...b); g.fillStyle = '#17202a'; g.fillText(l.text, cx, cy + k); }
-  // Measurements go over the labels.
-  g.save(); g.beginPath(); g.rect(pad.l, pad.t, w, h); g.clip();
-  for (const { q, at } of spans) {
-    const { a, b, by } = q, box = ruler(g, k, ...at);
-    frame.names.push({ key: q, x: frame.x((a.m + b.m) / 2 + (by?.m || 0)), y: frame.y((a.d + b.d) / 2 + (by?.d || 0)), box });
-  }
-  g.restore(); g.textAlign = 'center';
+  g.lineWidth = 1.3 * k; g.strokeStyle = '#17202a'; for (const { key: l, cx, cy, box: b } of frame.names.filter(q => !q.dot)) { if (l.a) continue; g.fillStyle = '#fff'; g.fillRect(...b); g.strokeRect(...b); g.fillStyle = '#17202a'; g.fillText(l.text, cx, cy + k); }
+  measure(spans.filter(s => s.q === o.active));
   return frame;
 }
 export { nice, metres };

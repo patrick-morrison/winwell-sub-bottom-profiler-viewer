@@ -42,12 +42,13 @@
   },
   "log": [
    6.3877,
-   10.1321
+   10.1257
   ],
   "labels": "applecross/labels.json",
   "offset": [
    1.2,
    2.5
-  ]
+  ],
+  "first": "APPLECROSS_20250601_093738"
  }
 ]

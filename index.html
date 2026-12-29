@@ -7,9 +7,23 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=ea54e3b2">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=ea54e3b2","./figure.js":"./figure.js?v=ea54e3b2","./site3d.js":"./site3d.js?v=ea54e3b2","./cuts.js":"./cuts.js?v=ea54e3b2","./methods.js":"./methods.js?v=ea54e3b2","./save.js":"./save.js?v=ea54e3b2","./labels.js":"./labels.js?v=ea54e3b2","./photo.js":"./photo.js?v=ea54e3b2","./palettes.js":"./palettes.js?v=ea54e3b2"}}</script>
-<script type="module" src="app.js?v=ea54e3b2"></script>
+<link rel="stylesheet" href="style.css?v=e31d5603">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=e31d5603","./figure.js":"./figure.js?v=e31d5603","./site3d.js":"./site3d.js?v=e31d5603","./cuts.js":"./cuts.js?v=e31d5603","./methods.js":"./methods.js?v=e31d5603","./save.js":"./save.js?v=e31d5603","./labels.js":"./labels.js?v=e31d5603","./photo.js":"./photo.js?v=e31d5603","./palettes.js":"./palettes.js?v=e31d5603"}}</script>
+<link rel="modulepreload" href="figure.js?v=e31d5603">
+<link rel="modulepreload" href="palettes.js?v=e31d5603">
+<link rel="modulepreload" href="cuts.js?v=e31d5603">
+<link rel="modulepreload" href="methods.js?v=e31d5603">
+<link rel="modulepreload" href="save.js?v=e31d5603">
+<link rel="modulepreload" href="labels.js?v=e31d5603">
+<link rel="modulepreload" href="photo.js?v=e31d5603">
+<script type="module" src="app.js?v=e31d5603"></script>
+<script>
+// Shows the viewer as soon as an example is pressed, even while the rest of the page is still downloading.
+function opening(b) { const d = document, s = d.body.dataset; s.view = 'lines'; d.body.classList.add('opening'); d.getElementById('site').value = b.textContent; d.getElementById('status').textContent = `Opening ${b.textContent}`; for (const id of ['mapwrap', 'secbox']) d.getElementById(id).classList.add('waiting'); }
+// If the page's own code does not arrive, it says so and goes back to the start.
+function broken() { const d = document, b = d.querySelector('#examples button'); d.body.classList.remove('opening'); d.body.dataset.view = 'start'; if (b) b.disabled = false; d.getElementById('status').textContent = 'The page did not finish loading. Please refresh it.'; d.getElementById('status').classList.add('bad'); }
+addEventListener('error', e => { if (!window.started && (e.target.tagName === 'SCRIPT' || /\.js/.test(e.filename || ''))) broken(); }, true);
+</script>
 </head>
 <body data-view="start">
 <header>
@@ -30,7 +44,7 @@
   <p>Files stay on your computer.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
   <p class="or">or see an example</p>
-  <div id="examples"><button autocomplete="off" onclick="this.disabled=true">Applecross barge</button></div>
+  <div id="examples"><button autocomplete="off" onclick="this.disabled=true;opening(this)">Applecross barge</button></div>
   <p id="credit">A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
 </main>
 
@@ -59,7 +73,7 @@
   </section>
   <section id="secwrap">
     <div class="tools">
-      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure. Press Keep to save it.">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
+      <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in, then drag the profile to move along it. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure, then drag either end to adjust it. Press Keep to save it.">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
       <label title="Keeps the same scale along and down, so shapes are true"><input type="checkbox" id="l-even"> 1:1</label>
       <label class="weak" title="The same setting as in 3D">Hide weak <input id="floor" disabled type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
@@ -68,8 +82,10 @@
         <label>Palette <select id="palette"><option value="report">As in the report</option><option value="report15">Report, 15 colours</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
       </div></details>
+      <button id="full" disabled title="Shows the whole line again. Or double-click the profile.">Full line</button>
+      <button id="clear" disabled title="Removes every label and measurement on this line">Clear marks</button>
     </div>
-    <div id="secbox"><canvas id="sec"></canvas><div id="over"><button id="full" hidden>Full line</button><button id="clear" hidden>Clear marks</button></div><div id="box"></div><div id="tip"></div><div id="keep" hidden><button id="k-keep" title="Keeps this measurement on the line">Keep</button><button id="k-drop" title="Remove it (Esc)" aria-label="Remove measurement">×</button></div></div>
+    <div id="secbox"><canvas id="sec"></canvas><div id="box"></div><div id="tip"></div><div id="keep" hidden><button id="k-keep" title="Keeps this measurement on the line">Keep</button><button id="k-drop" title="Remove it (Esc)" aria-label="Remove measurement">×</button></div></div>
   </section>
   <div class="grip" id="grip-side" title="Drag to resize. Double-click to reset."></div><div class="grip" id="grip-map" title="Drag to resize. Double-click to reset."></div>
 </main>
@@ -147,14 +163,14 @@
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <form id="m-form" hidden><input id="m-text" aria-label="Text" maxlength="200" autocomplete="off"><button id="m-ok">Add</button></form>
-  <button id="m-add">Add a label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-remove">Remove</button>
+  <button id="m-add">Add a label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-point" title="Then click where the label should point. Or drag its dot.">Move point</button><button id="m-remove">Remove</button>
   <div id="m-place"><p id="m-deep"></p><button id="m-copyll" title="Copies decimal degrees, WGS84, with depth"><span id="m-ll"></span><i>Copy</i></button><button id="m-copyen" title="Copies metres, with depth"><span id="m-en"></span><i>Copy</i></button></div>
 </div>
 <dialog id="save" aria-labelledby="save-head">
   <div id="save-stage"></div>
   <form>
     <div class="row"><h2 id="save-head">New figure</h2><button type="button" id="save-close" aria-label="Close">×</button></div>
-    <div id="save-which" hidden><span>Editing</span><b></b><button type="button" id="save-copy" title="Leaves the saved figure as it is and makes another from it">Save as new</button></div>
+    <div id="save-which" hidden><span>Editing a saved figure</span><button type="button" id="save-copy" title="Leaves the saved figure as it is and makes another from it">Save as new</button></div>
     <label>Name <input id="save-name" type="text" maxlength="80" autocomplete="off"></label>
     <label>Show <select id="save-kind"><option value="section">Section</option><option value="map">Map</option><option value="both">Map and section</option><option value="site">3D view</option></select></label>
     <label>Size <span><input id="save-w" type="number" min="4" max="60" step="0.5" required aria-label="Width, cm"> × <input id="save-h" type="number" min="3" max="60" step="0.5" required aria-label="Height, cm"> cm</span></label>
@@ -181,6 +197,7 @@
       <label data-for="map"><input type="checkbox" id="save-lines" checked> All lines</label>
       <label data-for="map"><input type="checkbox" id="save-now" checked> This line</label>
     </div>
+    <details id="save-pick"><summary>Choose labels</summary><div></div></details>
     <p id="save-hint"></p>
     <label id="save-carry" title="Drop the PNG back in later to change the figure. The line name, labels, measurements and map position go in the file with the settings."><input type="checkbox" id="save-recipe" checked> Keep settings in the PNG, so it can be reopened</label>
     <div class="row" id="save-ends-row"><button id="save-keep" title="Keeps the figure in the Figures list">Save figure</button><button type="button" id="save-go" title="Downloads the picture">Export PNG</button></div>
