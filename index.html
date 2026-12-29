@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=ea558566">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=ea558566","./figure.js":"./figure.js?v=ea558566","./site3d.js":"./site3d.js?v=ea558566","./cuts.js":"./cuts.js?v=ea558566","./methods.js":"./methods.js?v=ea558566","./palettes.js":"./palettes.js?v=ea558566"}}</script>
-<script type="module" src="app.js?v=ea558566"></script>
+<link rel="stylesheet" href="style.css?v=05b71111">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=05b71111","./figure.js":"./figure.js?v=05b71111","./site3d.js":"./site3d.js?v=05b71111","./cuts.js":"./cuts.js?v=05b71111","./methods.js":"./methods.js?v=05b71111","./palettes.js":"./palettes.js?v=05b71111"}}</script>
+<script type="module" src="app.js?v=05b71111"></script>
 </head>
 <body data-view="start">
 <header>
@@ -66,12 +66,15 @@
         <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
         <label><input type="checkbox" id="f-band" checked> <span id="f-bandname">Keep 5–15 kHz</span></label>
         <label><input type="checkbox" id="f-ring"> Remove ringing</label>
-        <label><input type="checkbox" id="f-spike" checked> Remove spikes</label>
-        <label>Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="3"><output></output></label>
-        <label>Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="1"><output></output></label>
+        <label><input type="checkbox" id="f-spike"> Remove spikes</label>
+        <label title="Like the Post step in Innomar's ISE. Takes away most of the echo just above, so layers stand out."><input type="checkbox" id="f-post" checked> Sharpen layers</label>
+        <label title="The middle value of this many pings">Median pings <input type="range" id="f-median" min="1" max="9" step="2" value="3"><output></output></label>
+        <label title="The average of this many pings">Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="1"><output></output></label>
+        <label title="Drops echoes weaker than this share of the strongest a file can hold">Drop under <input type="range" id="f-cut" min="0" max="20" step="1" value="5"><output></output></label>
+        <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
         <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
         <p>Channel and filters also apply to the 3D.</p></div>
-        <button id="f-reset">Reset</button>
+        <button id="f-reset" title="The settings in the Four Barges report">Reset</button>
       </div></details>
       <button id="savefig">Save figure</button>
     </div>
@@ -104,11 +107,12 @@
         <label>Raise <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
       </div>
       <div id="rebuild" hidden><hr>
-        <label>Area <select id="b-area"><option value="auto">Densest lines</option><option value="map">Map view</option><option value="all">All lines</option></select></label>
+        <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
         <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
         <label>Fill gaps <select id="b-reach"><option value="0.3">30 cm</option><option value="0.6" selected>60 cm</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
       </div><hr>
       <div class="row"><button id="v-image">Save image</button><button id="v-save">Save volume</button></div>
+      <p id="coarse" class="warn" hidden></p>
       <p id="volinfo"></p>
     </div></details>
   </div>
@@ -118,7 +122,7 @@
 </main>
 <section id="how" aria-label="Methods" hidden>
   <div class="row"><h2>Methods</h2><button id="how-close" aria-label="Close methods">×</button></div>
-  <form><ol></ol><p>Steps and defaults are this viewer's own. Check results against Innomar's ISE.</p><div class="row" id="how-again"><button type="submit" disabled>Import again</button><button type="button" id="how-reset">Defaults</button></div></form>
+  <form><ol></ol><p>Steps with no reference are this viewer's own. Check results against Innomar's ISE.</p><div class="row" id="how-again"><button type="submit" disabled>Import again</button><button type="button" id="how-reset">Defaults</button></div></form>
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">

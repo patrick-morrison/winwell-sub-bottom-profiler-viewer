@@ -1,5 +1,5 @@
 //! Signal filters, always applied in this order whatever order they are given in:
-//!   band > ringing > envelope > despike > stack > noise > gain > agc
+//!   band > ringing > envelope > despike > median > stack > noise > cut > post > gain > agc
 use crate::raw::{add_shifted, envelope, RawFile};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,13 +19,27 @@ pub struct Filters {
     pub gain: f64,
     /// Even out strength down each ping over this window, m.
     pub agc: f64,
+    /// Take the middle value of this many neighbouring pings.
+    pub median: usize,
+    /// Average over one cycle of the signal, then subtract most of the echo one cycle above.
+    pub post: bool,
+    /// Drop everything weaker than this share of full scale.
+    pub cut: f64,
 }
+/// The strongest value a file can hold.
+const FULL: f64 = 32768.0;
+/// How much of the echo above `post` subtracts. This and the windows were fitted to ISE's own
+/// exports (Envelope + Post, thresholds at 5) of five lines.
+const POST: f32 = 0.8;
 
 pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
         --band 5-15     keep only these frequencies, kHz
         --ringing 401   remove echoes that repeat ping after ping, using this many pings
         --despike 4     drop one-ping spikes this many times stronger than their neighbours
         --stack 5       average this many neighbouring pings
+        --median 3      take the middle value of this many neighbouring pings
+        --post          sharpen layers, like ISE's Envelope + Post
+        --cut 5         drop everything under this percentage of full scale
         --noise 1.5     subtract this many times the background noise
         --gain 6        extra gain with depth, dB per metre
         --agc 1.0       even out strength down each ping over this window, m";
@@ -42,6 +56,7 @@ impl Filters {
             }
             "--ringing" => self.ringing = n(val()?)? as usize, "--stack" => self.stack = n(val()?)? as usize,
             "--despike" => self.despike = n(val()?)?, "--noise" => self.noise = n(val()?)?,
+            "--median" => self.median = n(val()?)? as usize, "--post" => self.post = true, "--cut" => self.cut = n(val()?)? / 100.0,
             "--gain" => self.gain = n(val()?)?, "--agc" => self.agc = n(val()?)?,
             _ => return Ok(false),
         }
@@ -53,6 +68,9 @@ impl Filters {
         if self.ringing > 1 { v.push(format!("ringing {}", self.ringing)); }
         if self.despike > 0.0 { v.push(format!("despike {}", self.despike)); }
         if self.stack > 1 { v.push(format!("stack {}", self.stack)); }
+        if self.median > 1 { v.push(format!("median {}", self.median)); }
+        if self.post { v.push("post-filter".into()); }
+        if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
         if self.noise > 0.0 { v.push(format!("noise {}", self.noise)); }
         if self.gain > 0.0 { v.push(format!("gain {} dB/m", self.gain)); }
         if self.agc > 0.0 { v.push(format!("agc {} m", self.agc)); }
@@ -80,6 +98,14 @@ impl Filters {
                 if src[i][k] > self.despike as f32 * n.max(1.0) { e[i][k] = n; }
             } }
         }
+        if self.median > 1 && e.len() > 2 {
+            let (src, half) = (e.clone(), self.median / 2);
+            let mut near = Vec::with_capacity(self.median);
+            for i in 0..e.len() {
+                let rows = &src[i.saturating_sub(half)..(i + half + 1).min(src.len())];
+                for k in 0..ns { near.clear(); near.extend(rows.iter().map(|r| r[k])); near.sort_unstable_by(f32::total_cmp); e[i][k] = near[(near.len() - 1) / 2]; }
+            }
+        }
         if self.stack > 1 { e = running_mean(&e, self.stack); }
         if self.noise > 0.0 {
             // The quiet end of each ping's own samples stands in for its noise, so pings
@@ -89,6 +115,22 @@ impl Filters {
                 q.sort_by(f32::total_cmp);
                 let level = q[ns / 8] * self.noise as f32;
                 for v in p { *v = (*v - level).max(0.0); }
+            }
+        }
+        // Too few samples in a cycle of the high channel for this to mean anything.
+        let cycle = (f.sample_rate / if hf { f.hf_hz } else { f.lf_hz } as f64).round() as isize;
+        let post = self.post && (3..200).contains(&cycle);
+        if post || self.cut > 0.0 {
+            let (floor, up) = ((self.cut * FULL) as f32, cycle / 2);
+            for p in &mut e {
+                let mut c = vec![0f64; ns + 1];
+                for k in 0..ns { c[k + 1] = c[k] + p[k] as f64; }
+                let mean = |a: isize, b: isize| { let (a, b) = (a.clamp(0, ns as isize) as usize, b.clamp(0, ns as isize) as usize); if b > a { ((c[b] - c[a]) / (b - a) as f64) as f32 } else { 0.0 } };
+                for k in 0..ns as isize {
+                    let v = &mut p[k as usize];
+                    let s = if post { mean(k - up, k - up + cycle) } else { *v };
+                    *v = if s < floor { 0.0 } else if post { (s - POST * mean(k - up - 1 - cycle * 4 / 7, k - up - 1)).max(0.0) } else { s };
+                }
             }
         }
         if self.gain > 0.0 {
@@ -143,7 +185,7 @@ mod tests {
     use crate::raw::Ping;
 
     fn file(f: impl Fn(usize, usize) -> f64, pings: usize) -> RawFile {
-        RawFile { samples: 400, sample_rate: 70_275.0, sound_speed: 1500.0,
+        RawFile { samples: 400, sample_rate: 70_275.0, sound_speed: 1500.0, lf_hz: 10_000,
             pings: (0..pings).map(|i| Ping { lf: (0..400).map(|k| f(i, k) as i16).collect(), ..Default::default() }).collect(), ..Default::default() }
     }
     fn tone(khz: f64, k: usize) -> f64 { 5000.0 * (std::f64::consts::TAU * khz * 1000.0 / 70_275.0 * k as f64).sin() }
@@ -171,6 +213,22 @@ mod tests {
         let weak = file(|_, k| tone(10.0, k) * if k > 200 { 0.05 } else { 1.0 }, 3);
         let a = Filters { agc: 0.3, ..Default::default() }.apply(&weak, false);
         assert!(a[1][100] / a[1][350] < 6.0, "{} {}", a[1][100], a[1][350]);
+    }
+
+    #[test]
+    fn median_post_and_cut() {
+        let spike = file(|i, k| tone(10.0, k) * if i == 5 { 6.0 } else { 1.0 }, 11);
+        assert!((Filters { median: 3, ..Default::default() }.apply(&spike, false)[5][150] - 5000.0).abs() < 300.0);
+        // Noise is judged before the cut, which would otherwise leave none to judge.
+        let hum = file(|_, k| tone(10.0, k) * if k > 200 { 0.5 } else { 1.0 }, 1);
+        let quiet = |noise| Filters { cut: 0.1, noise, ..Default::default() }.apply(&hum, false)[0][100];
+        assert!(quiet(1.0) < quiet(0.0) - 2000.0);
+        // A steady level goes, and a step in strength stays where it is.
+        let step = Filters { post: true, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if k > 200 { 2.0 } else { 0.4 }, 1), false);
+        let top = (100..300).max_by(|a, b| step[0][*a].total_cmp(&step[0][*b])).unwrap();
+        assert!(top.abs_diff(204) < 4 && step[0][150] < 0.25 * 2000.0 && step[0][280] < 0.25 * 10_000.0, "{top} {} {}", step[0][150], step[0][280]);
+        let weak = Filters { cut: 0.05, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if k > 200 { 0.2 } else { 1.0 }, 1), false);
+        assert!(weak[0][300] == 0.0 && weak[0][100] > 4500.0);
     }
 
     #[test]

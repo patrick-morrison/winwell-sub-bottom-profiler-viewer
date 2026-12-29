@@ -23,7 +23,7 @@ fn bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> 
 unsafe fn take(p: *mut u8, n: usize) -> Vec<u8> { Vec::from_raw_parts(p, n, n) }
 unsafe fn nums(p: *mut u8, n: usize) -> Vec<f64> { take(p, n * 8).chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() }
 fn filters(v: &[f64]) -> Filters {
-    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7] }
+    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, post: v[9] > 0.0, cut: v[10] }
 }
 
 #[no_mangle] pub extern "C" fn alloc(n: usize) -> *mut u8 { let b = vec![0u8; n].into_boxed_slice(); Box::into_raw(b) as *mut u8 }
@@ -62,7 +62,7 @@ fn filters(v: &[f64]) -> Filters {
 /// Part of the current file, from `a` to `b` as fractions of its length, `width` columns wide.
 /// Replies with one byte per pixel, row by row: 255 * ln(1 + strength) / ln(32768).
 #[no_mangle] pub unsafe extern "C" fn section(p: *mut u8, hf: u32, width: usize, a: f64, b: f64) -> u32 {
-    let v = nums(p, 8);
+    let v = nums(p, 11);
     run(|s| {
         let f = s.file.as_ref().ok_or("no file is open")?;
         let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
@@ -99,7 +99,7 @@ fn filters(v: &[f64]) -> Filters {
     })
 }
 #[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32) -> u32 {
-    let v = nums(p, 8);
+    let v = nums(p, 11);
     run(|s| {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
         let t = raw::track(f);
@@ -108,7 +108,7 @@ fn filters(v: &[f64]) -> Filters {
     })
 }
 #[no_mangle] pub unsafe extern "C" fn grid_finish(p: *mut u8, hf: u32) -> u32 {
-    let v = nums(p, 8);
+    let v = nums(p, 11);
     run(|s| {
         let b = s.build.take().ok_or("no volume has been started")?;
         let v = b.finish(&format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
@@ -144,16 +144,22 @@ fn filters(v: &[f64]) -> Filters {
         let (x, y, z) = (r(0), r(1), r(2));
         let (near, far) = (z.0.abs().min(z.1.abs()), z.0.abs().max(z.1.abs()));
         let dz = step(2, 1000.0).max(0.02);
-        let mut cell = if width > 0.0 { width } else { step(0, 100.0).max(step(1, 100.0)).max(0.1) };
+        let asked = if width > 0.0 { width } else { step(0, 100.0).max(step(1, 100.0)).max(0.1) };
+        let mut cell = asked;
         // Coarser where a wide area would otherwise need too much memory.
-        while ((x.1 - x.0) / cell + 2.0) * ((y.1 - y.0) / cell + 2.0) * ((far - near) / dz + 2.0) > 60e6 { cell *= 1.5; }
+        // Only ground near a reading takes any: at most the 13 columns within two voxels of it.
+        loop {
+            let columns = ((x.1 - x.0) / cell + 2.0) * ((y.1 - y.0) / cell + 2.0);
+            if columns < 6e6 && (columns * ((far - near) / dz + 2.0)).min(pts.len() as f64 * 13.0) < 120e6 { break; }
+            cell *= 1.5;
+        }
         // Depths are written to the centimetre, so centre each one in its voxel or some rows come out empty.
         let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near - dz / 2.0, to: far + dz / 2.0, area: [x.0, y.0, x.1, y.1], pick })?;
         b.add_points(&pts, 1.0);
         drop(pts);
         let mut v = b.finish(if s.tenths { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
         v.info.pop();
-        v.info += &format!(",\"unit\":{}}}", if s.tenths { 0.1 } else { 1.0 });
+        v.info += &format!(",\"unit\":{},\"asked\":{asked}}}", if s.tenths { 0.1 } else { 1.0 });
         if !s.tracks.is_empty() {
             let t: Vec<String> = s.tracks.iter().map(|(f, t)| format!("{{\"file\":{f},\"path\":[{}]}}", t.iter().map(|q| format!("[{:.2},{:.2}]", q[0], q[1])).collect::<Vec<_>>().join(","))).collect();
             v.info.pop();

@@ -43,7 +43,7 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     // Points for Blender: metres from the south-west corner, with strength and depth below the bed.
     let mut pts = vec![];
     for (i, q) in v.vox.iter().enumerate().filter(|(_, q)| **q > 90) {
-        let (z, c) = (i % v.nz, i / v.nz);
+        let (z, c) = (i % v.nz, v.cols[i / v.nz] as usize);
         if v.bed[c] == NO_BED { continue; }
         pts.push([(c % v.nx) as f64 * v.spec.cell, (c / v.nx) as f64 * v.spec.cell, -(v.spec.from + (z as f64 + 0.5) * v.spec.dz), (*q - 1) as f64 / 254.0, (z as f64 - v.bed[c] as f64) * v.spec.dz]);
     }

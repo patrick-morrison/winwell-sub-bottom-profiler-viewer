@@ -46,7 +46,7 @@ async function tune(t) {
 }
 // The high channel's own signal lies outside this band, so only the low channel is cut to it.
 const band = () => $('f-band').checked && !val('hf');
-const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
+const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), $('f-post').checked ? 1 : 0, val('f-cut') / 100];
 const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
@@ -257,10 +257,11 @@ for (const [id, k] of [['from', 0], ['to', 1]]) $(id).addEventListener('input', 
   const v = val(id), other = k ? range().from : range().to; if (!home || $(id).value === '' || (k ? v < other + 0.1 : v > other - 0.1)) return;
   if (now.crop) now.crop[k ? 'to' : 'from'] = v; else home[k] = v; paint(); showFence();
 });
-const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': true, 'f-stack': 3, 'f-noise': 1, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
-$('f-reset').onclick = () => { for (const [k, v] of Object.entries(DEFAULTS)) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
+// The filters follow Figure 13 of the Four Barges report as closely as this viewer can.
+const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': false, 'f-median': 3, 'f-stack': 1, 'f-post': true, 'f-cut': 5, 'f-noise': 0, 'f-agc': 0, floor: 0.25, gain: 0, palette: 'report', hf: '0' };
+$('f-reset').onclick = () => { for (const [k, v] of Object.entries({ ...DEFAULTS, ...stock?.filters })) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
 for (const e of $('filters').querySelectorAll('input,select')) {
-  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = e.id === 'f-stack' ? e.value : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
+  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
   tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') $('f-band').disabled = !!val('hf'); if (/^f-|^hf$/.test(e.id)) { pump(); detail(); } });
 }
 addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
@@ -349,7 +350,7 @@ $('saveall').onclick = attempt(async () => {
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-stack', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea'];
+const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea'];
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
@@ -375,7 +376,8 @@ async function applyWorkspace() {
   }
   if (!hit) throw new Error('That workspace belongs to other lines');
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
-  setAll(w.settings || {});
+  // Workspaces from before these filters existed keep the look they were saved with.
+  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-post': false, 'f-cut': 0 }), ...w.settings }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null;
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
@@ -401,12 +403,13 @@ const paintNow = frameOnce(() => {
 });
 /** Longitude and latitude a distance along a line. */
 function along(l, m) { const p = l.path, f = l.fixes; let i = 1; while (i < p.length - 1 && p[i][0] < m) i++; const d = p[i][0] - p[i - 1][0], t = d ? Math.max(0, Math.min(1, (m - p[i - 1][0]) / d)) : 0; return [f[i - 1][1] + t * (f[i][1] - f[i - 1][1]), f[i - 1][2] + t * (f[i][2] - f[i - 1][2])]; }
+let mapReady = null;
 async function drawMap() {
-  const b = new maplibregl.LngLatBounds(), a = isCut() ? volume.info.area : fit && lines.some(l => l.on) ? area('auto') : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * (isCut() ? 0.05 : 0.3);
-  // Open on the busiest part of the survey, not on the run out to it.
+  const b = new maplibregl.LngLatBounds(), a = isCut() ? volume.info.area : fit && lines.some(l => l.on) ? area(stock ? 'site' : 'all') : null, m = a && Math.max(a[2] - a[0], a[3] - a[1]) * (stock ? 0.3 : 0.05);
   if (a?.every(Number.isFinite)) { b.extend(fit.ll(a[0] - m, a[1] - m)); b.extend(fit.ll(a[2] + m, a[3] + m)); } else for (const l of lines) for (const f of l.fixes) b.extend([f[1], f[2]]);
   const padding = isCut() ? { top: 84, bottom: 34, left: 20, right: 20 } : 20, photo = () => map.setLayoutProperty('photo', 'visibility', isCut() && local ? 'none' : 'visible');
-  if (map) { photo(); paintTracks(); paintNow(); map.fitBounds(b, { padding, animate: false }); return; }
+  if (map) { await mapReady; photo(); paintTracks(); paintNow(); map.fitBounds(b, { padding, animate: false }); return; }
+  let ready; mapReady = new Promise(r => { ready = r; });
   map = new maplibregl.Map({
     container: 'map', bounds: b, fitBoundsOptions: { padding }, maxZoom: 24, attributionControl: { compact: false }, canvasContextAttributes: { preserveDrawingBuffer: true },
     style: { version: 8, sources: { photo: { type: 'raster', tileSize: 256, maxzoom: 19, tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], attribution: 'Imagery: Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': '#dfe5e8' } }, { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-saturation': -0.35 } }] },
@@ -427,7 +430,7 @@ async function drawMap() {
   map.on('mouseenter', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = ''; });
   let a0 = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); a0 = at(e); } }, over = e => { if (a0) paintRules([a0, at(e)]); }, up = e => { if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); };
   map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
-  photo(); paintTracks(); paintNow();
+  ready(); photo(); paintTracks(); paintNow();
 }
 const spotAt = frameOnce(() => map?.getSource('spot')?.setData(FC(spot && now ? [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: along(now, spot.m) } }] : [])));
 let spot = null; function showSpot(p) { if (!p && !spot) return; spot = p; spotAt(); }
@@ -511,46 +514,63 @@ function crossing(l) { crossMap ||= crossings(); let s = 0; for (const f of l.fi
 function area(kind) {
   const box = p => p.reduce((b, q) => [Math.min(b[0], q[0]), Math.min(b[1], q[1]), Math.max(b[2], q[0]), Math.max(b[3], q[1])], [Infinity, Infinity, -Infinity, -Infinity]);
   if (kind === 'map' && fit && map) { const b = map.getBounds(); return box([[b.getWest(), b.getSouth()], [b.getEast(), b.getNorth()], [b.getWest(), b.getNorth()], [b.getEast(), b.getSouth()]].map(q => fit.en(...q))); }
-  if (kind === 'auto') {
-    // Smooth the counts over 5 m, then keep squares at least 35% as busy as the busiest, or
-    // busier still where lines are spread thin, until the area is no more than 60 m across.
-    crossMap ||= crossings(); const s = new Map(); for (const [k, n] of crossMap) { const [x, y] = k.split(',').map(Number); for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const q = `${x + i},${y + j}`; s.set(q, (s.get(q) || 0) + n); } }
-    const top = [...s.values()].reduce((a, b) => Math.max(a, b), 0); let b; for (let t = 0.35; t < 1; t += 0.05) { b = box([...s].filter(q => q[1] >= t * top).map(q => q[0].split(',').map(Number))); if (Math.max(b[2] - b[0], b[3] - b[1]) <= 56) break; } return [b[0] - 2, b[1] - 2, b[2] + 2, b[3] + 2];
-  }
+  if (kind === 'site' && stock) return stock.area;
   return box(lines.filter(l => l.on).flatMap(l => l.path.map(p => [p[1], p[2]])));
 }
+/** Square metres within reach of a line. */
+let coverage = {};
+function covered(on, a, reach) {
+  const k = JSON.stringify([on.map(l => l.id), a, reach]); if (coverage.k === k) return coverage.m2;
+  const w = a[2] - a[0], h = a[3] - a[1], g = Math.max(reach / 3, Math.sqrt(w * h / 4e6)), nx = Math.ceil(w / g) + 1, ny = Math.ceil(h / g) + 1, hit = new Uint8Array(nx * ny), r = Math.ceil(reach / g); let n = 0;
+  for (const l of on) for (let i = 1; i < l.path.length; i++) {
+    const p = l.path[i - 1], q = l.path[i], steps = Math.max(1, Math.ceil(Math.hypot(q[1] - p[1], q[2] - p[2]) / g));
+    for (let s = 0; s < steps; s++) {
+      const x = Math.round((p[1] + (q[1] - p[1]) * s / steps - a[0]) / g), y = Math.round((p[2] + (q[2] - p[2]) * s / steps - a[1]) / g);
+      for (let v = Math.max(0, y - r); v <= Math.min(ny - 1, y + r); v++) for (let u = Math.max(0, x - r); u <= Math.min(nx - 1, x + r); u++) if (!hit[v * nx + u] && Math.hypot(u - x, v - y) * g <= reach + g / 2) { hit[v * nx + u] = 1; n++; }
+    }
+  }
+  coverage = { k, m2: n * g * g }; return coverage.m2;
+}
 function volumePlan(on = lines.filter(l => l.on)) {
-  // Larger voxels where the area would otherwise need too much memory.
-  const a = area($('b-area').value), size = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c * (home[1] - home[0]) / 0.02, cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && size(c) < 4e7) || 10;
+  // Every line is used, at the voxel size asked for unless that needs too much memory. Only ground near a line takes any.
+  const a = area($('b-area').value), columns = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c, voxels = c => Math.min(columns(c), covered(on, a, Math.max(c, val('b-reach'))) / c ** 2) * (home[1] - home[0]) / 0.02;
+  const cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && columns(c) < 6e6 && voxels(c) < 1.2e8) || 10;
   const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
   return { a, spec, key };
 }
 const volumeKey = () => volumePlan().key;
 /** Builds the 3D again only if the lines, filters or area have changed. */
+/** Volumes are built one at a time. One opened from a file is not replaced by a build asked for before it. */
+let turn = Promise.resolve(), opened = 0;
+const inTurn = f => { const p = turn.then(f); turn = p.catch(() => {}); return p; };
 const ensureVolume = latest(async () => {
+  const was = opened;
   const on = lines.filter(l => l.on && !l.cut); if (!on.length) return;
   if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
-  const { a, spec, key } = volumePlan(on); if (volume?.key === key) return busy();
+  await inTurn(async () => {
+  const { a, spec, key } = volumePlan(on); if (opened !== was) return; if (volume?.key === key) return busy();
   busy('Building 3D');
   try {
     // An example brings its 3D ready made, for its own lines at the usual settings.
     const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5);
     if (made) await setVolume(await ask('load', { file: stock.file }), siteName(), 'lines', key);
     else {
-      const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); await setVolume(info, siteName(), 'lines', key);
+      const info = await ask('grid', { jobs: on.map(l => ({ id: l.id, file: l.file })), spec, filters: filters(), hf: val('hf') }); info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key);
     }
-    say('');
+    say(widened());
   } finally { busy(); }
+  });
 });
 for (const id of ['b-area', 'b-cell', 'b-reach']) $(id).onchange = ensureVolume;
 const openVolume = attempt(async (files, name) => {
   // With no raw lines there are sections to cut, so it opens on those. Beside raw lines it opens in 3D.
   const alone = !lines.length || isCut(), was = view(), title = $('site').value;
+  opened++; wantBuild = false;
   if (alone) { show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
   try {
-    volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file');
-    document.querySelector('[data-go=site]').disabled = false; if (!alone) return say('');
-    if (!lines.length) { show('site'); return say(''); }
+    await inTurn(async () => { volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file'); });
+    document.querySelector('[data-go=site]').disabled = false; if (!alone) return say(widened());
+    if (!lines.length) { show('site'); return say(widened()); }
     openLines(lines[0].middle); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); if (saved) await applyWorkspace();
   } catch (e) { show(was); $('site').value = title; throw e; } finally { busy(); $('secbox').classList.toggle('waiting', !!now && !now.image); }
 });
@@ -565,8 +585,12 @@ async function setVolume(info, name, source, key, again) {
   if (fresh) { const b = new Uint32Array(await ask('histogram', { top: 0.15, bottom: val('v-bottom') })); let sum = 0, k = 255, s = 0; for (let i = 1; i < 256; i++) sum += b[i]; while (k > 1 && (s += b[k]) < sum * 0.03) k--; $('v-level').value = keepLevel ?? k / 255; keepLevel = null; }
   await seaIn3D(); about(); showFence(); cut(); slice();
 }
+/** A warning when the voxels had to be larger than asked for. */
+function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} voxels, so these are ${size(i.cell)}.` : ''; }
 function about() {
-  const i = volume.info, own = i.pings > 0; $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm voxels.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
+  const i = volume.info, own = i.pings > 0, wide = widened();
+  $('coarse').hidden = !wide; $('coarse').textContent = wide && own ? `${wide} For finer ones, untick some lines, or zoom the map in and set Area to Map view.` : wide;
+  $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm voxels.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
 }
 function limits() { const top = val('v-top'); return { level: Math.max(1, Math.round(val('v-level') * 255)), top, bottom: Math.max(top + 0.05, val('v-bottom')) }; }
 /** Instant part of a cut, done by the graphics card. */
@@ -618,10 +642,10 @@ let wish = {}, shownHow = '';
 function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
-    kind: k, info: i, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7] },
+    kind: k, info: i, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
+    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], post: !!f[9], cut: f[10] },
     colour: `Full colour is the 97th percentile of strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}. Below ${Math.round(val('floor') * 100)}% of that is hidden.`,
-    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
+    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
     unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), speck: val('v-speck') && 2 ** val('v-speck'),
     sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
@@ -630,9 +654,12 @@ const tellHow = frameOnce(() => {
   if (view() === 'start') return openHow(false); if ($('how').hidden) return;
   const steps = methods(facts()), k = JSON.stringify([steps, inUse()]); if (k !== shownHow) { shownHow = k; $('how').querySelector('ol').replaceChildren(...steps.map(howStep)); } wishes();
 });
+const REPORT = 'https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf';
 function howStep(s) {
   const li = document.createElement('li'), b = document.createElement('b'), p = document.createElement('p'); b.textContent = s.title; p.textContent = s.text; li.append(b, p);
-  if (s.fields.length) { const d = document.createElement('div'); d.append(...s.fields.map(howField)); li.append(d); } return li;
+  if (s.fields.length) { const d = document.createElement('div'); d.append(...s.fields.map(howField)); li.append(d); }
+  if (s.ref) { const r = document.createElement('p'), [what, page] = s.ref; r.className = 'refs'; r.append('As in ', Object.assign(document.createElement('a'), { href: `${REPORT}#page=${page}`, target: '_blank', rel: 'noopener', textContent: `Winton & Morrison 2025, p. ${page}`, title: 'Winton, T. & Morrison, P. 2025. Subsurface Acoustic Surveys of Swan and Canning River Shipwrecks. Winwell Foundation, for the Heritage Council of Western Australia.' }), `: ${what}`); li.append(r); }
+  return li;
 }
 function howField(f) {
   const l = document.createElement('label'), v = wish[f.key] ?? inUse()[f.key], e = document.createElement(f.options ? 'select' : 'input'); e.name = f.key;
@@ -702,8 +729,10 @@ const openExample = attempt(async x => {
   say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url + stamp); if (!r.ok) throw new Error('Could not download the example');
   const list = await r.json(); await tune(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
-  openLines(x.start); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area, view: x.view };
-  if (!saved) { setAll(x.settings); keepLevel = x.settings['v-level']; }
+  // Its 3D comes ready made for the ground around the wreck, at its own settings.
+  $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, filters: Object.fromEntries(Object.entries(x.settings).filter(([k]) => k.startsWith('f-'))) };
+  setAll({ ...x.settings, 'b-area': 'site' }); if (!saved) keepLevel = x.settings['v-level'];
+  openLines(x.start); say(''); stock.key = volumeKey();
   const seen = ask('seabed', { file: there(x.seabed) }).then(() => { sea = true; });
   await drawMap(); await seen; await gridSea(); if (saved) await applyWorkspace(); ensureVolume();
 });

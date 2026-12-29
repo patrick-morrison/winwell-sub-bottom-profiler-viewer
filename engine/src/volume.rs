@@ -25,13 +25,16 @@ pub const PICK: f64 = 0.4;
 
 pub struct Builder {
     spec: Spec, nx: usize, ny: usize, nz: usize,
-    sum: Vec<f32>, hits: Vec<u32>,
+    /// Where each column's samples start in `sum`, in columns. Only columns with data take up memory.
+    slot: Vec<u32>, sum: Vec<f32>, hits: Vec<u32>,
     beds: HashMap<usize, Vec<f32>>,
     pub lines: usize, pub pings: usize,
 }
 
-/// Voxels are u8: 0 is no data, 1 to 255 is log strength. Depth runs fastest, then east, then north.
-pub struct Volume { pub spec: Spec, pub nx: usize, pub ny: usize, pub nz: usize, pub vox: Vec<u8>, pub bed: Vec<u16>, pub info: String,
+/// Voxels are u8: 0 is no data, 1 to 255 is log strength. Depth runs fastest.
+/// Only columns near a line are stored, in order: `cols` says which column each one is, and `slot`
+/// where to find a column. The first one stored stays empty and stands for all those without data.
+pub struct Volume { pub spec: Spec, pub nx: usize, pub ny: usize, pub nz: usize, pub vox: Vec<u8>, pub slot: Vec<u32>, pub cols: Vec<u32>, pub bed: Vec<u16>, pub info: String,
     /// Log strength of voxel values 1 and 255.
     pub log: [f32; 2] }
 
@@ -44,19 +47,28 @@ fn first_return(v: &[f32], usual: f32, share: f64) -> Option<usize> {
     if m > 0.0 { v.iter().position(|a| *a >= share as f32 * m) } else { None }
 }
 
+/// Where to find each column, given which columns are stored.
+fn slots(cols: &[u32], n: usize) -> Vec<u32> { let mut s = vec![0; n]; for (i, c) in cols.iter().enumerate().skip(1) { s[*c as usize] = i as u32; } s }
+
 impl Builder {
     pub fn new(spec: Spec) -> Result<Self, String> {
         let a = spec.area;
         if !(spec.cell > 0.0 && spec.dz > 0.0 && spec.reach >= 0.0 && spec.to > spec.from && a[2] >= a[0] && a[3] >= a[1]) { return Err("the volume settings do not make sense".into()); }
         let (nx, ny) = (((a[2] - a[0]) / spec.cell).ceil() as usize + 1, ((a[3] - a[1]) / spec.cell).ceil() as usize + 1);
         let nz = ((spec.to - spec.from) / spec.dz).round().max(1.0) as usize;
-        if nx as f64 * ny as f64 * nz as f64 > 120e6 { return Err(format!("{nx} × {ny} × {nz} voxels is too many. Use a smaller area or larger voxels")); }
-        Ok(Builder { nx, ny, nz, sum: vec![0.0; nx * ny * nz], hits: vec![0; nx * ny], beds: HashMap::new(), lines: 0, pings: 0, spec })
+        if nx as f64 * ny as f64 > 16e6 { return Err(format!("{nx} × {ny} voxels is too many. Use a smaller area or larger voxels")); }
+        Ok(Builder { nx, ny, nz, slot: vec![u32::MAX; nx * ny], sum: vec![], hits: vec![0; nx * ny], beds: HashMap::new(), lines: 0, pings: 0, spec })
     }
     fn cell(&self, e: f64, n: f64) -> Option<usize> {
         let a = self.spec.area;
         if !(e >= a[0] && e <= a[2] && n >= a[1] && n <= a[3]) { return None; }
         Some(((n - a[1]) / self.spec.cell).round() as usize * self.nx + ((e - a[0]) / self.spec.cell).round() as usize)
+    }
+    /// Where a column's samples lie in `sum`, making room for them the first time.
+    fn room(&mut self, c: usize) -> std::ops::Range<usize> {
+        if self.slot[c] == u32::MAX { self.slot[c] = (self.sum.len() / self.nz) as u32; self.sum.resize(self.sum.len() + self.nz, 0.0); }
+        let s = self.slot[c] as usize * self.nz;
+        s..s + self.nz
     }
     pub fn touches(&self, track: &[[f64; 3]]) -> bool { track.iter().any(|q| self.cell(q[0], q[1]).is_some()) }
 
@@ -73,7 +85,8 @@ impl Builder {
         for (q, e) in track.iter().zip(strength) {
             let Some(c) = self.cell(q[0], q[1]) else { continue };
             let col: Vec<f32> = spans.iter().map(|&(a, b)| if b > e.len() || b == 0 { 0.0 } else { e[a..b].iter().sum::<f32>() / (b - a) as f32 }).collect();
-            for (a, b) in self.sum[c * nz..(c + 1) * nz].iter_mut().zip(&col) { *a += b; }
+            let at = self.room(c);
+            for (a, b) in self.sum[at].iter_mut().zip(&col) { *a += b; }
             self.hits[c] += 1;
             self.pings += 1;
             cols.push((c, col));
@@ -91,10 +104,11 @@ impl Builder {
             let (Some(c), d) = (self.cell(p[0], p[1]), p[2].abs() * scale) else { continue };
             if d < self.spec.from || d >= self.spec.to { continue; }
             let k = (((d - self.spec.from) / self.spec.dz) as usize).min(self.nz - 1);
-            let v = &mut self.sum[c * self.nz + k];
-            *v = v.max(p[3] as f32);
             // Exports write 0 where the survey never went.
-            if p[3] > 0.0 { self.hits[c] = 1; }
+            if !(p[3] > 0.0) { continue; }
+            self.hits[c] = 1;
+            let at = self.room(c).start + k;
+            self.sum[at] = self.sum[at].max(p[3] as f32);
         }
         self.lines += 1;
     }
@@ -103,7 +117,8 @@ impl Builder {
         let (nx, ny, nz, s) = (self.nx, self.ny, self.nz, self.spec.clone());
         let surveyed = self.hits.iter().filter(|h| **h > 0).count();
         if surveyed == 0 { return Err("no data falls inside this area and depth range".into()); }
-        for (c, h) in self.hits.iter().enumerate() { if *h > 1 { for v in &mut self.sum[c * nz..(c + 1) * nz] { *v /= *h as f32; } } }
+        let at = |c: usize| { let s = self.slot[c] as usize * nz; s..s + nz };
+        for (c, h) in self.hits.iter().enumerate() { if *h > 1 { for v in &mut self.sum[at(c)] { *v /= *h as f32; } } }
 
         // Where lines cross, how closely do they agree on the bed?
         let mut gaps: Vec<f32> = self.beds.values().filter(|v| v.len() > 1).flat_map(|v| v.windows(2).map(|w| (w[0] - w[1]).abs())).collect();
@@ -120,10 +135,20 @@ impl Builder {
 
         let r = (s.reach / s.cell).ceil() as isize;
         let ring: Vec<(isize, isize, f64)> = (-r..=r).flat_map(|y| (-r..=r).map(move |x| (x, y, ((x * x + y * y) as f64).sqrt() * s.cell))).filter(|q| q.2 <= s.reach).collect();
-        let usual = middle((0..nx * ny).filter(|c| self.hits[*c] > 0).map(|c| peak(&self.sum[c * nz..(c + 1) * nz])).collect());
-        let (mut vox, mut first) = (vec![0u8; nx * ny * nz], vec![None; nx * ny]);
+        let usual = middle((0..nx * ny).filter(|c| self.hits[*c] > 0).map(|c| peak(&self.sum[at(c)])).collect());
+        // Columns within reach of a surveyed one, in order.
+        let mut within = vec![false; nx * ny];
+        for c in (0..nx * ny).filter(|c| self.hits[*c] > 0) { for &(dx, dy, _) in &ring {
+            let (i, j) = ((c % nx) as isize + dx, (c / nx) as isize + dy);
+            if i >= 0 && j >= 0 && i < nx as isize && j < ny as isize { within[j as usize * nx + i as usize] = true; }
+        } }
+        let mut cols = vec![u32::MAX];
+        cols.extend((0..nx * ny).filter(|c| within[*c]).map(|c| c as u32));
+        if cols.len() as f64 * nz as f64 > 400e6 { return Err("the survey is too large for voxels this small".into()); }
+        let (mut vox, mut first) = (vec![0u8; cols.len() * nz], vec![None; nx * ny]);
         let mut col = vec![0f32; nz];
-        for y in 0..ny { for x in 0..nx {
+        for (slot, o) in cols.iter().enumerate().skip(1).map(|(s, c)| (s, *c as usize)) {
+            let (x, y) = (o % nx, o / nx);
             let near: Vec<(usize, f64)> = ring.iter().filter_map(|&(dx, dy, d)| {
                 let (i, j) = (x as isize + dx, y as isize + dy);
                 if i < 0 || j < 0 || i >= nx as isize || j >= ny as isize { return None; }
@@ -139,14 +164,14 @@ impl Builder {
                 let g = ((-0.5 * (d / sig).powi(2)).exp() * (self.hits[c] as f64).sqrt().min(4.0)) as f32;
                 if g < 1e-3 { continue; }
                 sum += g;
-                for (a, b) in col.iter_mut().zip(&self.sum[c * nz..(c + 1) * nz]) { *a += b * g; }
+                for (a, b) in col.iter_mut().zip(&self.sum[at(c)]) { *a += b * g; }
             }
             if sum <= 0.0 { continue; }
-            let o = y * nx + x;
             for v in &mut col { *v /= sum; }
             first[o] = first_return(&col, usual, s.pick);
-            for (a, v) in vox[o * nz..(o + 1) * nz].iter_mut().zip(&col) { *a = 1 + ((v.max(1.0).ln() - lo) / (hi - lo) * 254.0).clamp(0.0, 254.0) as u8; }
-        } }
+            for (a, v) in vox[slot * nz..(slot + 1) * nz].iter_mut().zip(&col) { *a = 1 + ((v.max(1.0).ln() - lo) / (hi - lo) * 254.0).clamp(0.0, 254.0) as u8; }
+        }
+        let slot = slots(&cols, nx * ny);
         // Bed: the first return, without picks far from those within about 1.5 m, then a 5 x 5 median.
         let near = |f: &Vec<Option<usize>>, c: usize, r: usize, step: usize| -> Option<usize> {
             let (x, y) = (c % nx, c / nx);
@@ -160,10 +185,10 @@ impl Builder {
             let (k, m) = (first[c]?, near(&first, c, wide, (wide / 5).max(1))?);
             Some(if k.abs_diff(m) > odd { m } else { k })
         }).collect();
-        let bed = (0..nx * ny).map(|c| if vox[c * nz] == 0 { NO_BED } else { near(&kept, c, 2, 1).map_or(NO_BED, |k| k as u16) }).collect();
+        let bed = (0..nx * ny).map(|c| if vox[slot[c] as usize * nz] == 0 { NO_BED } else { near(&kept, c, 2, 1).map_or(NO_BED, |k| k as u16) }).collect();
         let info = format!("{{\"version\":1,\"nx\":{nx},\"ny\":{ny},\"nz\":{nz},\"cell\":{},\"dz\":{},\"reach\":{},\"pick\":{},\"from\":{},\"to\":{},\"area\":[{:.2},{:.2},{:.2},{:.2}],\"lines\":{},\"pings\":{},\"crossed_pct\":{:.0},\"bed_agreement_cm\":{agree},\"log\":[{lo:.4},{hi:.4}],\"crossings\":{},\"note\":\"{}\"}}",
             s.cell, s.dz, s.reach, s.pick, s.from, s.to, s.area[0], s.area[1], s.area[2], s.area[3], self.lines, self.pings, 100.0 * surveyed as f64 / (nx * ny) as f64, gaps.len(), note.replace(['"', '\\'], ""));
-        Ok(Volume { spec: s, nx, ny, nz, vox, bed, info, log: [lo, hi] })
+        Ok(Volume { spec: s, nx, ny, nz, vox, slot, cols, bed, info, log: [lo, hi] })
     }
 }
 
@@ -180,19 +205,22 @@ pub struct Cut {
 }
 
 impl Volume {
-    /// "SBPV", u32 length of the JSON, JSON padded to 4 bytes, bed (u16 per column), voxels.
+    /// "SBP2", u32 length of the JSON, JSON padded to 4 bytes, bed (u16 per column), u32 count of
+    /// columns stored, which ones they are (u32 each), then their voxels.
     pub fn save(&self) -> Vec<u8> {
         let mut j = self.info.clone().into_bytes();
         while j.len() % 4 != 0 { j.push(b' '); }
-        let mut o = b"SBPV".to_vec();
+        let mut o = b"SBP2".to_vec();
         o.extend((j.len() as u32).to_le_bytes()); o.extend(&j);
         for b in &self.bed { o.extend(b.to_le_bytes()); }
-        o.extend(&self.vox);
+        o.extend((self.cols.len() as u32 - 1).to_le_bytes());
+        for c in &self.cols[1..] { o.extend(c.to_le_bytes()); }
+        o.extend(&self.vox[self.nz..]);
         o
     }
     pub fn load(b: &[u8]) -> Result<Volume, String> {
         let bad = || "not a complete .sbpv volume".to_string();
-        if b.len() < 8 || &b[..4] != b"SBPV" { return Err(bad()); }
+        if b.len() < 8 || !matches!(&b[..4], b"SBPV" | b"SBP2") { return Err(bad()); }
         let n = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize;
         let info = String::from_utf8(b.get(8..8 + n).ok_or_else(bad)?.to_vec()).map_err(|_| bad())?.trim().to_string();
         let get = |k: &str| -> Result<f64, String> {
@@ -204,10 +232,22 @@ impl Volume {
         // Volumes saved by earlier versions lack the scale, so take a usual one.
         let log: Vec<f32> = info.split("\"log\":[").nth(1).and_then(|s| s.split(']').next()).map(|s| s.split(',').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
         let columns = nx.checked_mul(ny).ok_or_else(bad)?;
-        let size = columns.checked_mul(nz).and_then(|v| v.checked_add(columns * 2)).ok_or_else(bad)?;
         let d = &b[8 + n..];
-        if d.len() != size || columns == 0 { return Err(bad()); }
-        Ok(Volume { nx, ny, nz, bed: d[..columns * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(), vox: d[columns * 2..].to_vec(),
+        if columns == 0 || nz == 0 || d.len() < columns.checked_mul(2).ok_or_else(bad)? { return Err(bad()); }
+        let (beds, d) = d.split_at(columns * 2);
+        let (mut cols, mut vox) = (vec![u32::MAX], vec![0u8; nz]);
+        if b[3] == b'2' {
+            let count = u32::from_le_bytes(d.get(..4).ok_or_else(bad)?.try_into().unwrap()) as usize;
+            if Some(d.len()) != count.checked_mul(4 + nz).and_then(|v| v.checked_add(4)) { return Err(bad()); }
+            cols.extend(d[4..4 + count * 4].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+            if cols[1..].iter().any(|c| *c as usize >= columns) { return Err(bad()); }
+            vox.extend(&d[4 + count * 4..]);
+        } else {
+            // The first kind held every column, with or without data.
+            if Some(d.len()) != columns.checked_mul(nz) { return Err(bad()); }
+            for (c, v) in d.chunks_exact(nz).enumerate().filter(|(_, v)| v[0] > 0) { cols.push(c as u32); vox.extend(v); }
+        }
+        Ok(Volume { nx, ny, nz, bed: beds.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(), vox, slot: slots(&cols, columns), cols,
             spec: Spec { cell: get("cell")?, dz: get("dz")?, reach: get("reach")?, from: get("from")?, to: get("to")?, area: area.try_into().map_err(|_| bad())?, pick: get("pick").unwrap_or(PICK) }, info, log: log.try_into().unwrap_or([3.0, 9.0]) })
     }
 
@@ -217,14 +257,14 @@ impl Volume {
         let nz = self.nz;
         let mut o = vec![0u8; self.vox.len()];
         let (top, bottom) = ((c.top / self.spec.dz).round() as i64, (c.bottom / self.spec.dz).round() as i64);
-        for (q, b) in self.bed.iter().enumerate() {
+        for (q, c) in self.cols.iter().enumerate().skip(1) {
+            let b = &self.bed[*c as usize];
             if *b == NO_BED { continue; }
             let a = (*b as i64 + top).clamp(0, nz as i64) as usize;
             let z = (*b as i64 + bottom).clamp(a as i64, nz as i64) as usize;
             o[q * nz + a..q * nz + z].copy_from_slice(&self.vox[q * nz + a..q * nz + z]);
         }
         if c.speck > 1 {
-            let (nx, ny) = (self.nx, self.ny);
             let mut seen = vec![false; o.len()];
             let (mut body, mut todo) = (vec![], vec![]);
             for s in 0..o.len() {
@@ -232,16 +272,21 @@ impl Volume {
                 body.clear(); todo.push(s); seen[s] = true;
                 while let Some(i) = todo.pop() {
                     body.push(i);
-                    let (z, x, y) = (i % nz, i / nz % nx, i / nz / nx);
-                    let mut go = |ok: bool, j: usize| if ok && !seen[j] && o[j] >= c.level { seen[j] = true; todo.push(j); };
-                    go(z > 0, i.wrapping_sub(1)); go(z + 1 < nz, i + 1);
-                    go(x > 0, i.wrapping_sub(nz)); go(x + 1 < nx, i + nz);
-                    go(y > 0, i.wrapping_sub(nz * nx)); go(y + 1 < ny, i + nz * nx);
+                    for j in self.beside(i) { if !seen[j] && o[j] >= c.level { seen[j] = true; todo.push(j); } }
                 }
                 if body.len() < c.speck { for i in &body { o[*i] = 0; } }
             }
         }
         o
+    }
+
+    /// The voxels touching a stored one. Those outside the volume come back as the empty column.
+    fn beside(&self, i: usize) -> [usize; 6] {
+        let (nx, nz) = (self.nx, self.nz);
+        let (z, c) = (i % nz, self.cols[i / nz] as usize);
+        let at = |ok: bool, c: usize| if ok { self.slot[c] as usize * nz + z } else { z };
+        [if z > 0 { i - 1 } else { i }, if z + 1 < nz { i + 1 } else { i },
+            at(c % nx > 0, c.wrapping_sub(1)), at(c % nx + 1 < nx, c + 1), at(c >= nx, c.wrapping_sub(nx)), at(c / nx + 1 < self.ny, c + nx)]
     }
 
     /// Metres from the middle of the area: east, up (depth is negative), south.
@@ -255,7 +300,7 @@ impl Volume {
         let (f, nz, mut o) = (self.cut(c), self.nz, vec![]);
         for (i, v) in f.iter().enumerate() {
             if *v < c.level.max(1) { continue; }
-            let (z, q) = (i % nz, i / nz);
+            let (z, q) = (i % nz, self.cols[i / nz] as usize);
             o.extend(self.place((q % self.nx) as f32, (q / self.nx) as f32, z as f32));
             o.extend([(*v - 1) as f32 / 254.0, (z as f32 - self.bed[q] as f32) * self.spec.dz as f32]);
         }
@@ -267,8 +312,9 @@ impl Volume {
         let nz = self.nz;
         let (mut o, mut at) = (vec![], vec![]);
         for (i, v) in self.vox.iter().enumerate() {
-            let (z, q) = (i % nz, i / nz);
-            if *v < level.max(1) || self.bed[q] == NO_BED { continue; }
+            if *v < level.max(1) { continue; }
+            let (z, q) = (i % nz, self.cols[i / nz] as usize);
+            if self.bed[q] == NO_BED { continue; }
             o.extend(self.place((q % self.nx) as f32, (q / self.nx) as f32, z as f32));
             o.extend([(*v - 1) as f32 / 254.0, (z as f32 - self.bed[q] as f32) * self.spec.dz as f32]);
             at.push(i as u32);
@@ -279,7 +325,6 @@ impl Volume {
     /// 1 + log2 of the voxel count, or 0 outside the cut.
     pub fn bodies(&self, c: Cut, at: &[u32]) -> Vec<u8> {
         let f = self.cut(Cut { speck: 0, ..c });
-        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         let mut class = vec![0u8; f.len()];
         let (mut body, mut todo) = (vec![], vec![]);
         for s in at.iter().map(|s| *s as usize) {
@@ -287,11 +332,7 @@ impl Volume {
             body.clear(); todo.push(s); class[s] = 255;
             while let Some(i) = todo.pop() {
                 body.push(i);
-                let (z, x, y) = (i % nz, i / nz % nx, i / nz / nx);
-                let mut go = |ok: bool, j: usize| if ok && class[j] == 0 && f[j] >= c.level { class[j] = 255; todo.push(j); };
-                go(z > 0, i.wrapping_sub(1)); go(z + 1 < nz, i + 1);
-                go(x > 0, i.wrapping_sub(nz)); go(x + 1 < nx, i + nz);
-                go(y > 0, i.wrapping_sub(nz * nx)); go(y + 1 < ny, i + nz * nx);
+                for j in self.beside(i) { if class[j] == 0 && f[j] >= c.level { class[j] = 255; todo.push(j); } }
             }
             let k = 1 + body.len().ilog2() as u8;
             for i in &body { class[*i] = k; }
@@ -305,15 +346,17 @@ impl Volume {
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
         let f = self.soften(&self.cut(c));
         let lv = c.level as f32 - 0.5;
-        let at = |x: usize, y: usize, z: usize| f[(y * nx + x) * nz + z] as f32;
         let (mut pos, mut idx) = (vec![], vec![]);
         let mut slab = [vec![u32::MAX; nx * nz], vec![u32::MAX; nx * nz]];
         for y in 0..ny.saturating_sub(1) {
             slab.swap(0, 1);
-            for x in 0..nx - 1 { for z in 0..nz - 1 {
-                let v: [f32; 8] = std::array::from_fn(|i| at(x + (i & 1), y + (i >> 1 & 1), z + (i >> 2)));
+            slab[1].fill(u32::MAX);
+            for x in 0..nx - 1 {
+              let four: [usize; 4] = std::array::from_fn(|i| self.slot[(y + (i >> 1)) * nx + x + (i & 1)] as usize * nz);
+              if four == [0; 4] { continue; }
+              for z in 0..nz - 1 {
+                let v: [f32; 8] = std::array::from_fn(|i| f[four[i & 3] + z + (i >> 2)] as f32);
                 let inside = v.iter().filter(|a| **a > lv).count();
-                slab[1][x * nz + z] = u32::MAX;
                 if inside == 0 || inside == 8 { continue; }
                 let (mut p, mut n) = ([0f32; 3], 0f32);
                 for a in 0..8usize { for bit in 0..3 {
@@ -345,10 +388,9 @@ impl Volume {
     /// One light 1-2-1 blur each way, so surfaces do not show voxel steps.
     fn soften(&self, f: &[u8]) -> Vec<u8> {
         let mut a = f.to_vec();
-        for step in [1, self.nz, self.nz * self.nx] {
+        for way in 0..3 {
             let b = a.clone();
-            if b.len() <= 2 * step { continue; }
-            for i in step..b.len() - step { a[i] = ((b[i - step] as u16 + 2 * b[i] as u16 + b[i + step] as u16 + 2) / 4) as u8; }
+            for i in self.nz..b.len() { let n = self.beside(i); a[i] = ((b[n[way * 2]] as u16 + 2 * b[i] as u16 + b[n[way * 2 + 1]] as u16 + 2) / 4) as u8; }
         }
         a
     }
@@ -371,7 +413,8 @@ impl Volume {
                 let (p, q) = (x.floor() + dx, y.floor() + dy);
                 if p < 0.0 || q < 0.0 || p >= self.nx as f64 || q >= self.ny as f64 { return None; }
                 let (o, w) = (q as usize * self.nx + p as usize, ((1.0 - (x - p).abs()) * (1.0 - (y - q).abs())) as f32);
-                (self.vox[o * nz] > 0 && w > 0.0).then_some((o, w))
+                let o = self.slot[o] as usize;
+                (o > 0 && w > 0.0).then_some((o, w))
             }).collect();
             let all: f32 = near.iter().map(|q| q.1).sum();
             if all < 0.4 { continue; }
@@ -383,8 +426,9 @@ impl Volume {
     /// Strongest return in a depth range below the bed, one byte per column, south row first.
     pub fn plan(&self, top: f64, bottom: f64) -> Vec<u8> {
         let (t, b, nz) = ((top / self.spec.dz).round() as i64, (bottom / self.spec.dz).round() as i64, self.nz as i64);
-        self.bed.iter().zip(self.vox.chunks(self.nz)).map(|(k, c)| {
+        self.bed.iter().zip(&self.slot).map(|(k, s)| {
             if *k == NO_BED { return 0; }
+            let c = &self.vox[*s as usize * self.nz..][..self.nz];
             let a = (*k as i64 + t).clamp(0, nz);
             c[a as usize..(*k as i64 + b).clamp(a, nz) as usize].iter().cloned().max().unwrap_or(0)
         }).collect()
@@ -548,7 +592,7 @@ mod tests {
     fn save_and_load_round_trip() {
         let v = scene();
         let w = Volume::load(&v.save()).unwrap();
-        assert!(w.vox == v.vox && w.bed == v.bed && w.spec.area == v.spec.area);
+        assert!(w.vox == v.vox && w.bed == v.bed && w.cols == v.cols && w.slot == v.slot && w.spec.area == v.spec.area);
         assert!(Volume::load(&v.save()[..5000]).is_err());
     }
 

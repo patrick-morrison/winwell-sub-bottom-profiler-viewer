@@ -5,17 +5,26 @@ const SOUND = { key: 'sound', label: 'Sound speed', unit: 'm/s', min: 1300, max:
 const PICK = { key: 'pick', label: 'Threshold', unit: '%', min: 5, max: 95, step: 1 };
 const VOXELS = [[0, 'As exported'], [0.1, '10 cm'], [0.2, '20 cm'], [0.5, '50 cm'], [1, '1 m']];
 
-/** s.kind is 'raw', 'ascii' or 'saved'. Returns [{ title, text, fields }]. */
+/** What a step shares with the Four Barges report, and the page. Only what the report itself says. */
+const cited = (title, s) => ({
+  Read: s.kind === 'raw' && !s.high && ['low channel', 26],
+  Position: s.kind === 'raw' && !s.corrected && ['recorded GPS positions', 26],
+  Filter: s.kind === 'raw' && [`${[s.filters.stack < 2 && 'no stacking', 'envelope', s.filters.post && 'post-filter', s.filters.median > 1 && 'median filter', s.filters.cut === 0.05 && 'thresholds of 5'].filter(Boolean).join(', ')} (Figure 13)${!s.filters.post && s.example ? '. No post-filter at Applecross (p. 33)' : ''}`, 26],
+  Section: s.palette === 'report' && ['ten-colour scale', 26],
+  Volume: s.kind === 'raw' && ['3D from closely spaced lines', 24],
+}[title] || null);
+
+/** s.kind is 'raw', 'ascii' or 'saved'. Returns [{ title, text, fields, ref }]. */
 export function methods(s) {
-  const steps = [], add = (title, text, ...fields) => steps.push({ title, text: text.filter(Boolean).join(' '), fields }), i = s.info;
+  const steps = [], add = (title, text, ...fields) => steps.push({ title, text: text.filter(Boolean).join(' '), fields, ref: cited(title, s) }), i = s.info;
   if (s.kind === 'raw') {
     const f = s.filters, chain = [
       f.band && `keep ${f.band.join('–')} kHz`, f.ringing > 1 && `subtract the average of ${f.ringing} pings, to remove ringing`, 'take the signal strength (envelope)',
-      f.spike && `replace spikes over ${f.spike}× both neighbouring pings`, f.stack > 1 && `average ${f.stack} pings`, f.noise && `subtract ${f.noise}× each ping's 12.5th percentile, as noise`, f.agc && `even out strength over ${f.agc} m of depth`].filter(Boolean);
+      f.spike && `replace spikes over ${f.spike}× both neighbouring pings`, f.median > 1 && `take the median of ${f.median} pings`, f.stack > 1 && `average ${f.stack} pings`, f.noise && `subtract ${f.noise}× each ping's 12.5th percentile, as noise`, f.cut && `drop anything under ${+(f.cut * 100).toFixed(1)}% of full scale`, f.post && 'average over one cycle of the signal, then subtract 0.8× the echo just above, to sharpen layers', f.agc && `even out strength over ${f.agc} m of depth`].filter(Boolean);
     add('Read', [`${count(s.files, 'Innomar .raw file')}, ${count(s.pings, 'ping')}.`, `${s.high ? 'High' : 'Low'} channel, ${s.khz} kHz.`]);
     add('Position', s.corrected ? ['Corrected position for every ping, from the file.'] : ['GPS from the file, about one fix a second. Pings in between are placed by the recorder\'s clock.', `${s.rtk}% RTK fixed.`]);
     add('Depth', ['Echo time × sound speed ÷ 2.', s.corrected ? `Adds the ${s.start} m where recording starts, then takes off each ping's height. That removes the boat's motion. Both are from the file.` : 'Measured from the transducer, with zero set as in ISE\'s exports. No tide or motion correction.'], { ...SOUND, placeholder: s.sound });
-    add('Filter', [`In order: ${chain.join('; ')}.`], ...(f.band ? [{ key: 'low', label: 'Keep', min: 1, max: 30, step: 0.5 }, { key: 'high', label: 'to', unit: 'kHz', min: 2, max: 35, step: 0.5 }] : []));
+    add('Filter', [`In order: ${chain.join('; ')}.`, f.post && 'The sharpening was fitted to ISE exports of five Swan River lines. On eight others, the result correlates with ISE at 0.93.'], ...(f.band ? [{ key: 'low', label: 'Keep', min: 1, max: 30, step: 0.5 }, { key: 'high', label: 'to', unit: 'kHz', min: 2, max: 35, step: 0.5 }] : []));
     add('Section', ['Pings averaged into at most 1,200 columns a line, or finer when zoomed in.', s.colour]);
     add('Volume', [i ? `${s.area}, ${size(s.from)} to ${size(s.to)} deep.` : '', `Pings averaged into voxels ${size(s.cell)} wide and ${size(s.dz)} deep. Each voxel is then averaged with those within ${size(s.reach)}, nearest counting most. This fills gaps between lines.`, s.asked < s.cell && `Widened from ${size(s.asked)} to fit in memory.`],
       { key: 'vox', label: 'Voxels', options: s.voxels }, { key: 'reach', label: 'Fill gaps', options: s.reaches });

@@ -74,13 +74,14 @@ export function makeSite(canvas, host) {
   }
   function setVolume(i, bedDepth) {
     const same = info && info.area.join() === i.area.join(); info = i; uniforms.cell.value = i.cell;
-    const { nx, ny, cell } = i, pos = new Float32Array(nx * ny * 3), idx = [], d = bedDepth.filter(Number.isFinite).sort();
+    const { nx, ny, cell } = i, pos = [], idx = [], at = new Int32Array(nx * ny).fill(-1), d = bedDepth.filter(Number.isFinite).sort();
     bedMid = d[d.length >> 1] ?? i.from; shift.position.y = bedMid + 0.5;
     for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
-      const q = y * nx + x; pos.set([(x - (nx - 1) / 2) * cell, -(bedDepth[q] || bedMid), -(y - (ny - 1) / 2) * cell], q * 3);
-      if (x && y && [q, q - 1, q - nx, q - nx - 1].every(k => Number.isFinite(bedDepth[k]))) idx.push(q, q - nx, q - 1, q - 1, q - nx, q - nx - 1);
+      const q = y * nx + x; if (!Number.isFinite(bedDepth[q])) continue;
+      at[q] = pos.length / 3; pos.push((x - (nx - 1) / 2) * cell, -bedDepth[q], -(y - (ny - 1) / 2) * cell);
+      if (x && y) { const a = at[q], b = at[q - 1], c = at[q - nx], e = at[q - nx - 1]; if (b >= 0 && c >= 0 && e >= 0) idx.push(a, c, b, b, c, e); }
     }
-    bed.geometry.dispose(); bed.geometry = new THREE.BufferGeometry(); bed.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3)); bed.geometry.setIndex(idx); bed.geometry.computeVertexNormals();
+    bed.geometry.dispose(); bed.geometry = new THREE.BufferGeometry(); bed.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); bed.geometry.setIndex(idx); bed.geometry.computeVertexNormals();
     if (!same) { world.position.set(0, 0, 0); world.rotation.set(0, 0, 0); world.scale.setScalar(1); view(); } draw(); wear();
   }
   function setPoints(buf) {
