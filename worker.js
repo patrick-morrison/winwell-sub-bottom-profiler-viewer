@@ -30,7 +30,10 @@ const does = {
   // A volume is built by several workers. Each begins, adds lines, then shares what the others need of them.
   // Each then takes the shares for its own strip and fills it, and one joins the strips.
   begin: ({ spec }) => { go(x.grid_begin(nums(spec))); },
-  async line({ line, n, filters, hf }) { await open(line); go(x.grid_add(nums(filters), hf, n)); },
+  async line({ line, n, filters, hf, lower }) { await open(line); go(x.grid_add(nums(filters), hf, n, lower)); },
+  // The bed along a line, and from all of those how much deeper each line lies than the rest.
+  async trace({ line }) { await open(line); return go(x.trace()); },
+  shifts: ({ traces }) => go(x.shifts(put(new Uint8Array(traces)), traces.byteLength)),
   rows: () => go(x.grid_rows()),
   share: ({ edges }) => edges.slice(1).map((b, i) => go(x.grid_share(edges[i], b))),
   take({ spec, shares, a, b }) { go(x.grid_begin(nums(spec))); for (const s of shares) go(x.grid_take(put(new Uint8Array(s)), s.byteLength)); return go(x.grid_spread(a, b)); },

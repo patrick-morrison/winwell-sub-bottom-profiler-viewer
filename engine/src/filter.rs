@@ -1,6 +1,6 @@
 //! Signal filters, always applied in this order whatever order they are given in:
-//!   band > ringing > envelope > despike > median > stack > noise > rise, with cut > gain > agc
-use crate::raw::{add_shifted, envelope, RawFile};
+//!   band > ringing > envelope > despike > median > stack > noise > water > multiples > swell > gain > rise, with cut > agc
+use crate::{bed, raw::{add_shifted, envelope, RawFile}};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filters {
@@ -15,7 +15,13 @@ pub struct Filters {
     pub stack: usize,
     /// Subtract this many times each ping's own background noise level.
     pub noise: f64,
-    /// Extra gain with depth, dB per metre.
+    /// Subtract this many times the mean level of the water above the bed.
+    pub water: f64,
+    /// Take this share off echoes that repeat at twice the range of the bed.
+    pub multiples: f64,
+    /// Take out bobbing: move each ping so the bed follows its own average over this long, s.
+    pub swell: f64,
+    /// Extra gain with depth below the bed, dB per metre.
     pub gain: f64,
     /// Even out strength down each ping over this window, m.
     pub agc: f64,
@@ -30,7 +36,7 @@ pub struct Filters {
 /// The strongest value a file can hold.
 const FULL: f64 = 32768.0;
 
-pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
+pub const HELP: &str = "  Filters (ascii, section, grid and score), off unless given:
         --band 5-15     keep only these frequencies, kHz
         --ringing 401   remove echoes that repeat ping after ping, using this many pings
         --despike 4     drop one-ping spikes this many times stronger than their neighbours
@@ -39,7 +45,10 @@ pub const HELP: &str = "  Filters (ascii, section and grid), off unless given:
         --rise          sharpen layers: keep only how much the echo strengthens with depth, like ISE's Algo 1P
         --cut 5         drop everything under this percentage of full scale
         --noise 1.5     subtract this many times the background noise
-        --gain 6        extra gain with depth, dB per metre
+        --water 1       subtract this many times the level of the water above the bed
+        --multiples 100 take this percentage off the bed's repeat echoes, at twice its range
+        --swell 2       take out bobbing quicker than about this many seconds
+        --gain 6        extra gain below the bed, dB per metre
         --agc 1.0       even out strength down each ping over this window, m";
 
 impl Filters {
@@ -55,6 +64,7 @@ impl Filters {
             "--ringing" => self.ringing = n(val()?)? as usize, "--stack" => self.stack = n(val()?)? as usize,
             "--despike" => self.despike = n(val()?)?, "--noise" => self.noise = n(val()?)?,
             "--median" => self.median = n(val()?)? as usize, "--rise" => self.rise = true, "--cut" => self.cut = n(val()?)? / 100.0,
+            "--water" => self.water = n(val()?)?, "--multiples" => self.multiples = n(val()?)?.min(100.0) / 100.0, "--swell" => self.swell = n(val()?)?,
             "--gain" => self.gain = n(val()?)?, "--agc" => self.agc = n(val()?)?,
             _ => return Ok(false),
         }
@@ -70,6 +80,9 @@ impl Filters {
         if self.rise { v.push("sharpened".into()); }
         if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
         if self.noise > 0.0 { v.push(format!("noise {}", self.noise)); }
+        if self.water > 0.0 { v.push(format!("water noise {}", self.water)); }
+        if self.multiples > 0.0 { v.push(format!("multiples {}%", (self.multiples * 100.0).round())); }
+        if self.swell > 0.0 { v.push(format!("swell {} s", self.swell)); }
         if self.gain > 0.0 { v.push(format!("gain {} dB/m", self.gain)); }
         if self.agc > 0.0 { v.push(format!("agc {} m", self.agc)); }
         if v.is_empty() { "none".into() } else { v.join(", ") }
@@ -115,6 +128,7 @@ impl Filters {
                 for v in p { *v = (*v - level).max(0.0); }
             }
         }
+        if self.water > 0.0 || self.multiples > 0.0 || self.swell > 0.0 || self.gain > 0.0 { self.from_bed(f, &mut e); }
         // Too few samples in a cycle of the high channel for this to mean anything.
         let cycle = (f.sample_rate / if hf { f.hf_hz } else { f.lf_hz } as f64).round() as isize;
         let fits = (3..200).contains(&cycle);
@@ -137,9 +151,6 @@ impl Filters {
                 }
             }
         }
-        if self.gain > 0.0 {
-            for p in &mut e { for (k, v) in p.iter_mut().enumerate() { *v *= 10f32.powf((self.gain * k as f64 * f.dz() / 20.0) as f32); } }
-        }
         if self.agc > 0.0 {
             let half = ((self.agc / f.dz() / 2.0) as usize).max(1);
             for p in &mut e {
@@ -155,6 +166,45 @@ impl Filters {
             }
         }
         e
+    }
+
+    /// The steps that need to know where the bed is.
+    fn from_bed(&self, f: &RawFile, e: &mut [Vec<f32>]) {
+        let (ns, dz) = (f.samples, f.dz());
+        let (skip, mut bed) = bed::pick(f, e);
+        if self.water > 0.0 {
+            // From past the outgoing pulse to 30 cm above the bed.
+            let (a, up) = (skip + (0.1 / dz) as usize, (0.3 / dz) as usize);
+            for (p, b) in e.iter_mut().zip(&bed) {
+                let w = p.get(a..(*b as usize).saturating_sub(up)).unwrap_or(&[]);
+                if w.len() < 8 { continue; }
+                let level = w.iter().sum::<f32>() / w.len() as f32 * self.water as f32;
+                for v in p { *v = (*v - level).max(0.0); }
+            }
+        }
+        if self.multiples > 0.0 {
+            // The bed is heard again at twice its range, and once more after a bounce off the surface, which is further by
+            // the depth of the transducer. Lined up on that, repeats stay level from ping to ping and real layers rarely do.
+            let (lead, n) = ((0.2 / dz) as isize, (1.7 / dz) as usize);
+            let from: Vec<isize> = bed.iter().zip(&f.pings).map(|(b, p)| { let t = bed::transducer(f, p); (2.0 * *b as f64 - t).round() as isize - lead }).collect();
+            let lined: Vec<Vec<f32>> = e.iter().zip(&from).map(|(p, a)| (0..n as isize).map(|k| usize::try_from(a + k).ok().and_then(|i| p.get(i)).copied().unwrap_or(0.0)).collect()).collect();
+            if from.iter().any(|a| *a < ns as isize) { for ((m, a), p) in running_mean(&lined, 201).iter().zip(&from).zip(e.iter_mut()) {
+                let mut q = m.clone(); q.sort_unstable_by(f32::total_cmp);
+                let quiet = q[n / 4];
+                for (k, m) in m.iter().enumerate() { if let Some(v) = usize::try_from(a + k as isize).ok().and_then(|i| p.get_mut(i)) { *v = (*v - self.multiples as f32 * (m - quiet).max(0.0)).max(0.0); } }
+            } }
+        }
+        if self.swell > 0.0 {
+            let calm = bed::calm(&bed, bed::pings_in(f, self.swell));
+            for ((p, b), c) in e.iter_mut().zip(&mut bed).zip(&calm) {
+                // A boat does not bob that far that fast. This is a wrong pick.
+                if (*b - c).abs() as f64 * dz > 0.3 { continue; }
+                let mut o = vec![0f32; ns];
+                add_shifted(&mut o, p, (*b - c).round() as isize, 1.0);
+                *p = o; *b = *c;
+            }
+        }
+        if self.gain > 0.0 { for (p, b) in e.iter_mut().zip(&bed) { for (k, v) in p.iter_mut().enumerate().skip(*b as usize) { *v *= 10f32.powf((self.gain * (k as f64 - *b as f64).max(0.0) * dz / 20.0) as f32); } } }
     }
 }
 
@@ -233,6 +283,39 @@ mod tests {
         assert!((151..156).contains(&top) && rise[0][top] > 4000.0 && rise[0][..8].iter().all(|v| *v == 0.0) && rise[0][200] < 800.0 && rise[0][250] < 800.0, "{top} {} {}", rise[0][200], rise[0][250]);
         let weak = Filters { cut: 0.05, ..Default::default() }.apply(&file(|_, k| tone(10.0, k) * if k > 200 { 0.2 } else { 1.0 }, 1), false);
         assert!(weak[0][300] == 0.0 && weak[0][100] > 4500.0);
+    }
+
+    /// A bed at 200 that bobs by six samples, a layer 60 below it, hum in the water, and the bed again at twice its range.
+    fn scene(bob: f64) -> RawFile {
+        RawFile { zero: 0.0, ..file(move |i, k| {
+            let b = (150.0 + bob * (i as f64 / 80.0 * std::f64::consts::TAU).sin()).round() as usize;
+            tone(10.0, k) * if (b..b + 14).contains(&k) { 2.0 } else if (b + 60..b + 74).contains(&k) { 0.5 } else if (2 * b..2 * b + 14).contains(&k) { 0.4 } else { 0.05 }
+        }, 400) }
+    }
+    fn at(p: &[f32], a: usize, b: usize) -> f32 { p[a..b].iter().cloned().fold(0.0, f32::max) }
+
+    #[test]
+    fn steps_that_start_from_the_bed() {
+        let (f, d) = (scene(0.0), Filters::default());
+        let plain = d.apply(&f, false);
+        let gain = Filters { gain: 10.0, ..d.clone() }.apply(&f, false);
+        assert_eq!(gain[200][..140], plain[200][..140]);
+        let up = 20.0 * (gain[200][217] / plain[200][217]).log10() as f64;
+        assert!((up - 10.0 * 67.0 * f.dz()).abs() < 0.3, "{up}");
+        let water = Filters { water: 1.0, ..d.clone() }.apply(&f, false);
+        assert!(at(&water[200], 40, 100) < 0.3 * at(&plain[200], 40, 100) && water[200][217] > 0.85 * plain[200][217]);
+        let once = Filters { multiples: 1.0, ..d }.apply(&f, false);
+        assert!(at(&once[200], 300, 314) < 0.4 * at(&plain[200], 300, 314), "{} {}", at(&once[200], 300, 314), at(&plain[200], 300, 314));
+        assert_eq!(once[200][..270], plain[200][..270]);
+    }
+
+    #[test]
+    fn swell_goes() {
+        let mut f = scene(6.0);
+        for (i, p) in f.pings.iter_mut().enumerate() { p.clock_ms = i as u32 * 25; }
+        let spread = |e: &[Vec<f32>]| { let b = bed::pick(&f, e).1; let b = &b[100..300]; b.iter().cloned().fold(0.0, f32::max) - b.iter().cloned().fold(1e9, f32::min) };
+        let (a, b) = (Filters::default().apply(&f, false), Filters { swell: 2.0, ..Default::default() }.apply(&f, false));
+        assert!(spread(&a) >= 10.0 && spread(&b) <= 3.0, "{} {}", spread(&a), spread(&b));
     }
 
     #[test]

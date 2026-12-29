@@ -4,21 +4,26 @@ use sbp_raw::raw;
 use std::{fs, path::Path};
 
 pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (flt, hf) = filters(opts)?;
+    let (mut from, mut to, mut rest, mut i) = (0.0, f64::MAX, vec![], opts.iter());
+    while let Some(k) = i.next() { match k.as_str() { "--from" => from = i.next().ok_or("--from needs a value")?.parse()?, "--to" => to = i.next().ok_or("--to needs a value")?.parse()?, _ => rest.push(k.clone()) } }
+    let (flt, hf) = filters(&rest)?;
     let f = raw::read(input)?;
     let e = flt.apply(&f, hf);
+    let row = |d: f64| ((d / f.dz() + f.zero).round().max(0.0) as usize).min(f.samples);
+    let (top, end) = (if from > 0.0 { row(from) } else { 0 }, row(to));
+    if end < top + 2 { return Err("nothing was recorded between those depths".into()); }
     if e.is_empty() { return Err("no pings".into()); }
     let step = e.len().div_ceil(2000);
-    let (w, h) = (e.len().div_ceil(step), f.samples);
+    let (w, h) = (e.len().div_ceil(step), end - top);
     let mut img = vec![0f32; w * h];
-    for (x, c) in e.chunks(step).enumerate() { for p in c { for (y, v) in p.iter().enumerate() { img[y * w + x] += v / c.len() as f32; } } }
+    for (x, c) in e.chunks(step).enumerate() { for p in c { for (y, v) in p[top..end].iter().enumerate() { img[y * w + x] += v / c.len() as f32; } } }
     let mut s: Vec<f32> = img.clone();
     s.sort_by(f32::total_cmp);
     let at = |p: f64| s[((s.len() - 1) as f64 * p) as usize].max(1.0).ln();
     let (lo, hi) = (at(0.4), at(0.995).max(at(0.4) + 0.1));
     let px: Vec<u8> = img.iter().map(|v| 255 - ((v.max(1.0).ln() - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8).collect();
     fs::write(out, png(w, h, &px))?;
-    println!("{}: {} pings, {:.1} m deep, filters: {}", out.display(), e.len(), h as f64 * f.dz(), flt.describe());
+    println!("{}: {} pings across, {:.2} to {:.2} m down, filters: {}", out.display(), e.len(), (top as f64 - f.zero) * f.dz(), (end as f64 - f.zero) * f.dz(), flt.describe());
     Ok(())
 }
 

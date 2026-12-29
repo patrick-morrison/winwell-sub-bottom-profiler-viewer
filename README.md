@@ -34,6 +34,19 @@ ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 
 
 Start with a **Preset**. **Four Barges** follows the settings in the project report. **James Matthews** comes close to the original ISE grid of that wreck.
 
+- **Line depths**, under **Depth**, moves each line so the bed agrees where lines cross. Use it to take out the tide. The example has it on.
+- **More filters** has water noise, repeat echoes of the bed, swell and gain. They are off to begin with. Turn on one at a time and compare.
+
+## Set up your own survey with an AI agent
+
+The repo has a [skill](.claude/skills/sub-bottom-survey/SKILL.md) that tells an agent such as Claude Code what to test on a new survey: positions, antenna offset, tide, swell, filters and repeat echoes.
+
+1. Clone this repo and put your files in a folder called `data`. Git ignores it.
+2. Open the folder in your agent and ask it to set up your survey.
+3. Drop your files into the viewer with the `workspace.json` it makes.
+
+The agent needs [Rust](https://rustup.rs/) to run the tests.
+
 ## Labels and measurements
 
 - **Add a label:** right-click a section, or press **Label** and click. It shows on the map and in 3D too.
@@ -65,7 +78,7 @@ AR should also open on Android phones that support it. One finger moves the site
 
 - The `.raw` reader was worked out from two surveys. Check your results against Innomar's ISE software.
 - Coordinates need to be in metres, in UTM or MGA.
-- Depths are below the transducer, with no tide correction. Where the file has a corrected height for every ping, that is used too.
+- Depths are below the transducer. The tide stays in unless you match **Line depths**. Where the file has a corrected height for every ping, that is used too.
 - Positions are the GPS antenna's. If the transducer was somewhere else on the boat, set the distance under **Processing**, **Position**.
 - Multibeam is moved up or down to match the profiler's bed. The 3D settings show by how much.
 - The presets come close to ISE but don't match it exactly. The James Matthews grid correlates with the original at 0.92.
@@ -78,6 +91,6 @@ Viewer by Patrick Morrison. Not connected with Innomar.
 
 ## Development
 
-Run `python3 -m http.server` in this folder. The engine is Rust, in `engine/`. After any change, run `sh engine/build.sh`.
+Run `python3 -m http.server` in this folder. The engine is Rust, in `engine/`. After any change, run `sh engine/build.sh`, and `node engine/example.mjs applecross` if it affects the example. It is also a command line tool, `sbp-raw`, which can check, grid and convert many files at once.
 
 The code is [MIT licensed](LICENSE). The example data is not covered by that licence, and the libraries in `vendor/` keep their own.

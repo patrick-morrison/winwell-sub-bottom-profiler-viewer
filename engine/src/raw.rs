@@ -64,6 +64,13 @@ pub struct RawFile {
 impl RawFile {
     /// Depth covered by one sample, metres (two-way time).
     pub fn dz(&self) -> f64 { self.sound_speed / self.sample_rate / 2.0 }
+    /// How long the line took. Files corrected for position have no recorder clock, only the time of day to the second.
+    pub fn seconds(&self) -> f64 {
+        let (Some(a), Some(b)) = (self.pings.first(), self.pings.last()) else { return 0.0 };
+        if a.clock_ms != b.clock_ms { return b.clock_ms.wrapping_sub(a.clock_ms) as f64 / 1000.0; }
+        let day = |t: &str| t.trim().split(':').try_fold(0.0, |s, v| v.parse::<f64>().ok().map(|v| s * 60.0 + v));
+        match (day(&a.time), day(&b.time)) { (Some(a), Some(b)) => (b - a).rem_euclid(86_400.0), _ => 0.0 }
+    }
     /// Sets the zero of the depths, using another sound speed if one is given. Where the file has a
     /// corrected height for every ping, samples also move up or down to take out the boat's motion.
     /// Checked against ISE's own export of the same lines, which it matches to within 1 cm.
@@ -240,6 +247,13 @@ mod tests {
             for v in [1i16, -2, 3, -4, 5, 6, 7, 8] { b.extend(v.to_le_bytes()); }
         }
         b
+    }
+
+    #[test]
+    fn a_line_without_a_clock_is_timed_by_the_day() {
+        let at = |t: &str| Ping { time: t.into(), ..Default::default() };
+        assert_eq!(RawFile { pings: vec![at("23:59:50"), at("00:00:12")], ..Default::default() }.seconds(), 22.0);
+        assert_eq!(RawFile { pings: vec![at(""), at("")], ..Default::default() }.seconds(), 0.0);
     }
 
     #[test]

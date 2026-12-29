@@ -52,10 +52,12 @@ let sea = false, seaMap = null, lift = 0;
 let volume = null, site = null, wantBuild = false, stock = null, example = '', saved = null, listed = null;
 const siteName = () => $('site').value.trim() || 'Site';
 /** Import settings. 0 leaves it to the file. */
-const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0, ahead: 0, right: 0 }, LIMITS = { ahead: [-20, 20], right: [-20, 20], sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
+const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0, ahead: 0, right: 0, level: 0 }, LIMITS = { level: [0, 1], ahead: [-20, 20], right: [-20, 20], sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
 let tuned = { ...START };
-/** What files open with. An example brings its own distance from the antenna to the transducer. */
-const base = () => ({ ...START, ...(stock?.offset && { ahead: stock.offset[0], right: stock.offset[1] }) });
+/** What files open with. An example brings its own distance from the antenna to the transducer, and how much deeper each line lies. */
+const base = () => ({ ...START, ...(stock?.offset && { ahead: stock.offset[0], right: stock.offset[1] }), ...(stock?.matched && { level: 1 }) });
+/** The import settings of a workspace or figure. One that does not mention line depths was made before they could be matched. */
+const importOf = t => ({ ...base(), level: 0, ...t });
 async function tune(t) {
   tuned = { ...START }; for (const [k, [a, b]] of Object.entries(LIMITS)) { const v = +t?.[k]; if (v >= a && v <= b) tuned[k] = v; } if (tuned.high <= tuned.low) { tuned.low = START.low; tuned.high = START.high; }
   showTuned(); await Promise.all([ask, ...pool.map(w => w.ask)].map(a => a('tune', { sound: tuned.sound, ahead: tuned.ahead, right: tuned.right })));
@@ -63,7 +65,7 @@ async function tune(t) {
 function showTuned() { for (const e of all('[data-tune]')) { const v = tuned[e.dataset.tune]; if (e !== document.activeElement || e.tagName === 'SELECT') e.value = e.tagName === 'SELECT' ? v : v || ''; } }
 // These need the low channel. The high one lies outside the band, and has too few samples in a cycle for the others.
 const LOW = ['f-band', 'f-rise'], low = id => $(id).checked && !val('hf');
-const filters = () => [low('f-band') ? tuned.low : 0, low('f-band') ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc'), val('f-median'), low('f-rise') ? 1 : 0, val('f-cut') / 100];
+const filters = () => [low('f-band') ? tuned.low : 0, low('f-band') ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), val('f-gain'), val('f-agc'), val('f-median'), low('f-rise') ? 1 : 0, val('f-cut') / 100, val('f-water'), val('f-swell'), val('f-multi') / 100];
 const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
@@ -137,7 +139,7 @@ function makeLine(id, name, file, m) {
   const head = name.match(/_(T\d+)\.\w+$/)?.[1]; // one of several transducers side by side
   // Corrected eastings and northings are better than the longitude and latitude stored beside them.
   if (m.corrected && a) { const to = utm(Math.floor((a[1] + 180) / 6) + 1, a[2] < 0); m.fixes = m.fixes.map(f => [f[0], ...to(f[3], f[4]), f[3], f[4]]); }
-  const l = { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 }; l.own = { path, fixes: l.fixes }; seat(l); return l;
+  const l = { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 }; l.own = { path, fixes: l.fixes }; l.datum = l.zero; l.known = m.lower; l.lower = 0; seat(l); return l;
 }
 async function addRaw(raw) {
   if (!lines.length || isCut()) await tune(saved?.import);
@@ -153,6 +155,7 @@ async function addRaw(raw) {
     }
   }));
   if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
+  if (tuned.level) await rematch();
   if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
   openLines(); offerHow(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
   await drawMap(); await gridSea(); await settle(); wantBuild = true; pump();
@@ -167,6 +170,27 @@ function openLines(start) {
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
 for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+/** How much deeper each line lies than the rest, m, from the bed where lines cross. On a tidal site this is the tide. */
+let matched = null; // the middle gap where lines cross, before and after
+async function lowness() {
+  matched = null; if (!tuned.level || isCut()) return lines.map(() => 0);
+  // An example's lines come with theirs, worked out for its usual settings.
+  if (stock?.matched && lines.every(l => l.known != null) && ['sound', 'ahead', 'right'].every(k => tuned[k] === base()[k])) { matched = stock.matched; return lines.map(l => l.known); }
+  const all = [...lines], traces = []; let next = 0, done = 0;
+  await Promise.all(pool.map(async w => { while (next < all.length) { const n = next++, { id, file } = all[n]; traces[n] = await w.ask('trace', { line: { id, file } }); say(`Matching line depths, ${++done} of ${all.length}`); } }));
+  const r = [...new Float64Array(await ask('shifts', { traces: await new Blob([new Uint32Array([all.length, ...traces.map(t => t.byteLength)]), ...traces]).arrayBuffer() }))];
+  [matched] = [r.splice(-2)]; say(''); return lines.map(l => r[all.indexOf(l)] || 0);
+}
+/** Sets a line's depths for the sound speed in use and how much deeper it lies. Echo times stay, so what is marked on it stays with its echoes. */
+function redepth(l, lower) {
+  const { dz, zero } = l, first = l.start * 2 * l.rate / l.sound; l.dz = (tuned.sound || l.sound) / l.rate / 2;
+  if (l.corrected) l.datum = (l.datum + first) * dz / l.dz - first; // a corrected height is already in metres
+  l.lower = lower; l.zero = l.datum + lower / l.dz; for (const s of [l.image, l.close]) if (s && !s.gaps) s.skip = l.zero; l.under = l.refKey = null;
+  if (l.dz === dz && l.zero === zero) return; const f = d => (d / dz + zero - l.zero) * l.dz, tidy = v => Math.abs(v - Math.round(v * 100) / 100) < 1e-5 ? Math.round(v * 100) / 100 : v;
+  for (const p of [...l.labels.flatMap(q => q.at ? [q, q.at] : [q]), ...l.measures.flatMap(q => [q.a, q.b])]) p.d = f(p.d);
+  if (l.crop) { l.crop.from = tidy(f(l.crop.from)); l.crop.to = tidy(f(l.crop.to)); } if (l === now && home && l.dz !== dz) home = home.map(d => tidy(f(d)));
+}
+async function rematch() { const low = await lowness(); lines.forEach((l, i) => redepth(l, low[i])); }
 let drags = 0;
 addEventListener('dragenter', e => { e.preventDefault(); drags++; document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => { if (--drags <= 0) { drags = 0; document.body.classList.remove('dragging'); } });
@@ -314,7 +338,7 @@ for (const id of ['from', 'to']) $(id).addEventListener('input', () => {
   const r = range(), put = (k, i) => { if (Math.abs(val(k) - r[k]) < 0.006) return; if (now.crop) now.crop[k] = val(k); else home[i] = val(k); }; put('from', 0); put('to', 1); paint(); showFence();
 });
 // Every filter, switched off. Files open like this, so that Hide weak can bring back their points.
-const OFF = { 'f-band': false, 'f-ring': false, 'f-spike': false, 'f-median': 1, 'f-stack': 1, 'f-rise': false, 'f-cut': 0, 'f-noise': 0, 'f-agc': 0 }, STEPS = Object.keys(OFF);
+const OFF = { 'f-band': false, 'f-ring': false, 'f-spike': false, 'f-median': 1, 'f-stack': 1, 'f-rise': false, 'f-cut': 0, 'f-noise': 0, 'f-agc': 0, 'f-water': 0, 'f-multi': 0, 'f-swell': 0, 'f-gain': 0 }, STEPS = Object.keys(OFF);
 // Presets: the closest match to the original ISE grid of the James Matthews, and Figure 13 of the Four Barges report.
 const WAYS = {
   none: {}, matthews: { 'f-median': 3, 'f-cut': 1, 'b-cell': 0.15, 'b-reach': 0.3, 'v-stretch': 8 },
@@ -328,10 +352,10 @@ function setWay(way) {
   for (const k of STEPS) $(k).dispatchEvent(new Event('input')); cutSoon();
 }
 $('f-way').onchange = () => { chosen = false; setWay($('f-way').value); };
-const nameWay = () => { $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').selectedOptions[0].textContent}` : ''; };
+const nameWay = () => { if (['f-water', 'f-multi', 'f-swell', 'f-gain'].some(k => +$(k).value)) $('more-f').open = true; $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').selectedOptions[0].textContent}` : ''; };
 for (const k of STEPS) $(k).addEventListener('input', nameWay);
 for (const e of $('parts').querySelectorAll('[id^=f-],#hf')) {
-  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
+  const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : +e.value ? `${e.value}${{ 'f-agc': ' m', 'f-multi': '%', 'f-swell': ' s', 'f-gain': ' dB' }[e.id] || '×'}` : 'off'; };
   tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') for (const k of LOW) $(k).disabled = !!val('hf'); if (view() !== 'site') pump(); if (lines.length) soon(); detail(); });
 }
 addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
@@ -507,6 +531,8 @@ function showSide() {
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
 const KEPT = ['l-even', 'gain', 'palette', 'l-sea', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 's-labels', 'm-labels', 'g-opacity'];
+/** Filters that older workspaces and figures do not mention, which were made without them. */
+const LATER = { 'f-water': '0', 'f-multi': '0', 'f-swell': '0', 'f-gain': '0' };
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null, figures = [];
 const capital = t => t[0].toUpperCase() + t.slice(1), settings = () => Object.fromEntries(KEPT.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value]));
@@ -532,9 +558,9 @@ function recipe(f) {
 /** Puts a saved figure's line, settings and view back on screen. */
 async function see(f, closer) {
   const mine = () => lines.find(l => stem(l.name) === f.line); if (!mine() && f.kind !== 'site') throw new Error(`This figure needs ${f.line}, which is not open`);
-  { const t = { ...base(), ...f.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
+  { const t = importOf(f.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (f.off && !isCut()) { const off = new Set(f.off); if (lines.some(l => l.on === off.has(stem(l.name)))) { for (const l of lines) l.on = !off.has(stem(l.name)); crossMap = null; listLines(); paintTracks(); } }
-  const had = settings(); setAll(Object.fromEntries(Object.entries(f.settings).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
+  const had = settings(); setAll(Object.fromEntries(Object.entries({ ...LATER, ...f.settings }).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
   if (f.depths) home = [...f.depths]; const l = mine(); if (l) { if (f.kind !== 'site') l.crop = f.crop && { ...f.crop }; pick(l); }
   $('m-sea').checked = f.sea; seaShown(); $('slice').value = f.slice; slice();
   if (f.kind === 'site') { await go('site'); for (let t = 0; !$('busy').hidden && t < 1200; t++) await new Promise(r => setTimeout(r, 50)); if (site && f.eye) site.eye = f.eye; return; }
@@ -611,7 +637,7 @@ function takeFigure(w) {
 /** Applies whatever came with the survey files, or was dropped before them. */
 async function settle() {
   const w = waiting, open = []; waiting = []; if (saved) await applyWorkspace();
-  for (const q of w) q.rows ? placeLabels(q.rows) : open.push(takeFigure(q.recipe)); if (open.length === 1) openSaver(open[0]); else if (open.length) say(`${open.length} figures added under Figures`);
+  for (const q of w) { if (q.rows) { placeLabels(q.rows); continue; } const t = importOf(q.recipe.figure?.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); open.push(takeFigure(q.recipe)); } if (open.length === 1) openSaver(open[0]); else if (open.length) say(`${open.length} figures added under Figures`);
 }
 
 /** Every label and kept measurement, with its line and where it is. A measurement runs on to the `to` columns. A local grid has no longitude and latitude. */
@@ -632,7 +658,7 @@ function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* 
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite); saved = null; let hit = 0;
-  { const t = { ...base(), ...w.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
+  { const t = importOf(w.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (isCut()) {
     if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
     for (const q of w.drawn || []) if (q.path?.length > 1 && ok(...q.path.flat()) && !lines.some(l => l.name === q.name)) lines.push(makeCut(String(q.name), q.path, true));
@@ -645,7 +671,7 @@ async function applyWorkspace() {
   if (!hit) throw new Error('That workspace belongs to other lines');
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
   // Workspaces from before these filters existed keep the look they were saved with. Sharpening was once two filters.
-  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
+  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...(w.settings && LATER), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null; if (Array.isArray(w.figures)) figures = w.figures.map(readFigure).filter(Boolean);
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
@@ -812,7 +838,7 @@ function volumePlan(on = lines.filter(l => l.on)) {
   // Every line is used, at the voxel size asked for unless that needs too much memory. Only ground near a line takes any.
   const a = area($('b-area').value), columns = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c, voxels = c => Math.min(columns(c), covered(on, a, Math.max(c, val('b-reach'))) / c ** 2) * (home[1] - home[0]) / 0.02;
   const cell = [0.05, 0.1, 0.15, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && columns(c) < 6e6 && voxels(c) < 1.2e8) || 10;
-  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey(), tuned.ahead, tuned.right]);
+  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey(), tuned.ahead, tuned.right, tuned.level]);
   return { a, spec, key };
 }
 /** Builds a volume with every worker at once. Stops with nothing if the filters change meanwhile, as that asks for another. */
@@ -821,7 +847,7 @@ async function grid(on, spec) {
   const key = filterKey(), f = filters(), hf = val('hf'), old = () => filterKey() !== key, all = (g, list = pool) => Promise.all(list.map(g)), t = performance.now(); let next = 0, done = 0; building = true;
   try {
     await all(w => w.ask('begin', { spec }));
-    await all(async w => { while (next < on.length && !old()) { const n = next++, l = on[n]; await w.ask('line', { line: { id: l.id, file: l.file }, n, filters: f, hf }); done++; if (performance.now() - t > 400) busy(`Building 3D, ${Math.round(done / on.length * 90)}%`); } });
+    await all(async w => { while (next < on.length && !old()) { const n = next++, l = on[n]; await w.ask('line', { line: { id: l.id, file: l.file }, n, filters: f, hf, lower: l.lower }); done++; if (performance.now() - t > 400) busy(`Building 3D, ${Math.round(done / on.length * 90)}%`); } });
     if (old()) return null;
     // Strips with about as many surveyed columns each.
     const rows = (await all(w => w.ask('rows'))).map(b => new Uint32Array(b)), sum = rows[0].map((_, i) => rows.reduce((s, r) => s + r[i], 0)), total = sum.reduce((s, v) => s + v, 0), edges = [0]; let s = 0;
@@ -1007,9 +1033,9 @@ function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
     kind: k, info: i, ahead: tuned.ahead, right: tuned.right, fits: stock?.offset, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10] },
+    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10], gain: f[6], water: f[11], swell: f[12], multiples: f[13] },
     way: $('f-way').value, colour: `${$('palette').value !== 'report15' ? `Full colour is the 97th percentile of the line's strength` : $('f-way').value === 'report' && k === 'raw' ? 'The 15 colours change at the same strengths as in the report\'s Applecross sections' : 'The report\'s 15 colours, scaled to the 97th percentile of the line\'s strength'}${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}${$('palette').value !== 'report15' ? ', or twice the weakest shown if that is higher' : ''}. Echoes under ${Math.round(val('v-level') * 100)}% on the 3D's strength scale are hidden.`,
-    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
+    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), matched: k === 'raw' && tuned.level ? matched : null, lowest: Math.max(0, ...on.map(l => Math.abs(l.lower))), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
     unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
     photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
@@ -1066,10 +1092,7 @@ async function importAgain(t) {
       if (isCut()) for (const l of lines) move(l, d => d * info.unit / unit);
       await setVolume(info, volume.name, 'file', undefined, true);
     } else {
-      crossMap = null; for (const l of lines) seat(l); paintTracks(); paintNow();
-      for (const l of lines) { // echo times stay, so depths stretch about the start; a corrected height is already in metres
-        const { dz, zero } = l, first = l.start * 2 * l.rate / l.sound; l.dz = (tuned.sound || l.sound) / l.rate / 2; if (l.corrected) l.zero = (zero + first) * dz / l.dz - first; if (l.dz !== dz) move(l, d => (d / dz + zero - l.zero) * l.dz);
-      }
+      crossMap = null; for (const l of lines) seat(l); paintTracks(); paintNow(); await rematch();
     }
     for (const l of lines) { l.under = l.refKey = null; if (filterKey() !== key) l.image = l.asked = l.close = null; }
     say(''); if (lines.length) { listLines(); pick(now); slice(); } if (k === 'raw') { if (view() === 'site') ensureVolume(); else { wantBuild = true; pump(); } }
@@ -1099,11 +1122,11 @@ const there = p => ({ url: new URL(`examples/${p}`, location.href).href });
 /** Opens straight away from small files. Each line's own data arrives when it is needed. */
 async function openExample(x) {
   $('source').hidden = false; const [list, named] = await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp)]);
-  await tune({ ahead: x.offset[0], right: x.offset[1] }); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; early = true;
+  await tune({ ahead: x.offset[0], right: x.offset[1], level: x.matched ? 1 : 0 }); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; early = true;
   try {
-    lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {}), { ready: readyAt(x, l.name) }); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean));
+    lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; if (x.matched) { matched = x.matched; for (const l of lines) redepth(l, l.known); } for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {}), { ready: readyAt(x, l.name) }); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean));
     // Its 3D comes ready made for the ground around the wreck, at its own settings.
-    $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset };
+    $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset, matched: x.matched };
     setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level']; stock.filters = filterKey();
     openLines(x.start); document.body.classList.remove('opening'); say(''); stock.key = volumeKey();
     const seen = ask('seabed', { file: there(x.seabed + stamp) }).then(() => { sea = true; });

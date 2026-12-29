@@ -1,3 +1,4 @@
+mod check;
 mod grid;
 mod section;
 use sbp_raw::{filter, pack, raw};
@@ -7,7 +8,8 @@ const HELP: &str = "sbp-raw: Innomar .raw sub-bottom files to tables, points and
 
   sbp-raw info  <files or folders>                  one line per file
   sbp-raw ascii <file> <out.txt> [filters]          every ping as X Y Z M (metres, depth negative)
-  sbp-raw section <file> <out.png> [filters]        picture of one line, to judge filters by eye
+  sbp-raw section <file> <out.png> [filters] [--from m --to m]
+                                                    picture of one line, to judge filters by eye
   sbp-raw grid  <files or folders> -o <name> [options]
         --cell 0.1      horizontal voxel size, m
         --dz 0.02       vertical voxel size, m
@@ -16,6 +18,8 @@ const HELP: &str = "sbp-raw: Innomar .raw sub-bottom files to tables, points and
         --to 6          deepest level kept, m
         --box E0,N0,E1,N1   limit the area
         --hf            use the high-frequency channel
+        --level         move each line so the bed agrees where lines cross, which takes out the tide
+        --ahead 0.5 --right -1   where the transducer is from the GPS antenna, m
      writes <name>.sbpv (web app) and <name>.ply (Blender)
 
   sbp-raw pack   <files or folders> -o <folder> [--both]   lossless, much smaller .sbpk files
@@ -29,8 +33,10 @@ fn main() {
         Some("ascii") if a.len() >= 3 => ascii(Path::new(&a[1]), Path::new(&a[2]), &a[3..]),
         Some("section") if a.len() >= 3 => section::run(Path::new(&a[1]), Path::new(&a[2]), &a[3..]),
         Some("grid") => grid::run(&a[1..]),
+        Some("check") => check::check(&a[1..]),
+        Some("score") => check::score(&a[1..]),
         Some(c @ ("pack" | "unpack")) => packing(c == "pack", &a[1..]),
-        _ => { println!("{HELP}\n\n{}", filter::HELP); Ok(()) }
+        _ => { println!("{HELP}\n\n{}\n\n{}", check::HELP, filter::HELP); Ok(()) }
     };
     if let Err(e) = r { eprintln!("error: {e}"); std::process::exit(1); }
 }
@@ -103,7 +109,7 @@ fn info(args: &[String]) -> Res<()> {
     for f in read_all(&find(args)?) {
         let (p, t) = (&f.pings, raw::track(&f));
         if p.is_empty() { continue; }
-        let secs = p.last().unwrap().clock_ms.wrapping_sub(p[0].clock_ms) as f64 / 1000.0;
+        let secs = f.seconds();
         let len: f64 = t.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).filter(|d| d.is_finite()).sum();
         let mm = |q: usize| t.iter().fold((f64::MAX, f64::MIN), |m, v| (m.0.min(v[q]), m.1.max(v[q])));
         let clip = p.iter().flat_map(|p| &p.lf).filter(|v| v.unsigned_abs() >= raw::CLIP as u16).count() as f64;

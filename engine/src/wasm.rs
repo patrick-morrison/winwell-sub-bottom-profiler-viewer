@@ -1,7 +1,7 @@
 //! Plain C-style exports for the web app. The page writes bytes into memory from `alloc`,
 //! calls a function, then reads the reply at `out_ptr`, `out_len` bytes long.
 //! Functions return 1 on success and 0 on failure, when the reply is the error text.
-use crate::{filter::Filters, raw, volume::*};
+use crate::{bed, filter::Filters, raw, volume::*};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -25,7 +25,7 @@ fn bytes<T: Copy, const N: usize>(v: &[T], f: impl Fn(T) -> [u8; N]) -> Vec<u8> 
 unsafe fn take(p: *mut u8, n: usize) -> Vec<u8> { Vec::from_raw_parts(p, n, n) }
 unsafe fn nums(p: *mut u8, n: usize) -> Vec<f64> { take(p, n * 8).chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() }
 fn filters(v: &[f64]) -> Filters {
-    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, rise: v[9] > 0.0, cut: v[10] }
+    Filters { band: (v[1] > v[0]).then_some((v[0], v[1])), ringing: v[2] as usize, despike: v[3], stack: v[4] as usize, noise: v[5], gain: v[6], agc: v[7], median: v[8] as usize, rise: v[9] > 0.0, cut: v[10], water: v[11], swell: v[12], multiples: v[13] }
 }
 
 #[no_mangle] pub extern "C" fn alloc(n: usize) -> *mut u8 { let b = vec![0u8; n].into_boxed_slice(); Box::into_raw(b) as *mut u8 }
@@ -66,7 +66,7 @@ fn filters(v: &[f64]) -> Filters {
 /// Part of the current file, from `a` to `b` as fractions of its length, `width` columns wide.
 /// Replies with one byte per pixel, row by row: 255 * ln(1 + strength) / ln(32768).
 #[no_mangle] pub unsafe extern "C" fn section(p: *mut u8, hf: u32, width: usize, a: f64, b: f64) -> u32 {
-    let v = nums(p, 11);
+    let v = nums(p, 14);
     run(|s| {
         let f = s.file.as_ref().ok_or("no file is open")?;
         let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
@@ -102,14 +102,46 @@ fn filters(v: &[f64]) -> Filters {
         Ok(vec![])
     })
 }
-/// Adds the open file as line number `line`.
-#[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32, line: u32) -> u32 {
-    let v = nums(p, 11);
+/// The bed along the open file, for `shifts`: square east, square north and depth, 12 bytes each.
+#[no_mangle] pub extern "C" fn trace() -> u32 {
+    run(|s| {
+        let f = s.file.as_ref().ok_or("no file is open")?;
+        let mut t = raw::track(f);
+        if !f.corrected { raw::seat(&mut t, s.ahead, s.right); }
+        let e = Filters { median: 3, ..Default::default() }.apply(f, false);
+        Ok(bed::trace(f, &t, &bed::pick(f, &e).1).iter().flat_map(|q| [q.0.to_le_bytes(), q.1.to_le_bytes(), q.2.to_le_bytes()].concat()).collect())
+    })
+}
+/// How much deeper each line lies than the rest, m, as f64. Takes the number of lines, the length in bytes of each one's
+/// trace, then the traces. Two more numbers follow: the middle gap where lines cross, before and after.
+#[no_mangle] pub unsafe extern "C" fn shifts(p: *mut u8, n: usize) -> u32 {
+    let b = take(p, n);
+    run(|_| {
+        let word = |i: usize| b.get(i..i + 4).map(|c| c.try_into().unwrap()).ok_or("the lines did not arrive whole".to_string());
+        let (n, mut lines, mut at) = (u32::from_le_bytes(word(0)?) as usize, vec![], 0);
+        at += 4 + n * 4;
+        for i in 0..n {
+            let end = at + u32::from_le_bytes(word(4 + i * 4)?) as usize;
+            let mut t: bed::Trace = vec![];
+            while at < end { t.push((i32::from_le_bytes(word(at)?), i32::from_le_bytes(word(at + 4)?), f32::from_le_bytes(word(at + 8)?))); at += 12; }
+            lines.push(t);
+        }
+        let m = bed::meetings(&lines);
+        let mut o = bed::shifts(&m, n);
+        let mid = |s: &[f64]| bed::gaps(&m, s).map_or(f64::NAN, |g| g.0);
+        let (was, now) = (mid(&vec![0.0; n]), mid(&o));
+        o.extend([was, now]);
+        Ok(bytes(&o, f64::to_le_bytes))
+    })
+}
+/// Adds the open file as line number `line`, which lies `lower` metres deeper than the rest.
+#[no_mangle] pub unsafe extern "C" fn grid_add(p: *mut u8, hf: u32, line: u32, lower: f64) -> u32 {
+    let v = nums(p, 14);
     run(|s| {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
         let mut t = raw::track(f);
         if !f.corrected { raw::seat(&mut t, s.ahead, s.right); }
-        if b.touches(&t) { b.add_line(line, f, &t, &filters(&v).apply(f, hf != 0)); }
+        if b.touches(&t) { b.add_line(line, f, &t, &filters(&v).apply(f, hf != 0), lower); }
         Ok(vec![])
     })
 }
@@ -144,7 +176,7 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
 }
 /// Joins the strips handed over into the volume. Replies with its details as JSON.
 #[no_mangle] pub unsafe extern "C" fn grid_join(p: *mut u8, hf: u32, ranges: *mut u8, n: usize) -> u32 {
-    let (v, all) = (nums(p, 11), take(ranges, n));
+    let (v, all) = (nums(p, 14), take(ranges, n));
     run(|s| {
         let (parts, spec) = (std::mem::take(&mut s.parts), s.build.take().ok_or("no volume has been started")?.spec);
         let v = Volume::join(spec, parts, &Spread::read(&all)?, &format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;

@@ -1,3 +1,4 @@
+pub mod bed;
 pub mod filter;
 pub mod pack;
 pub mod raw;

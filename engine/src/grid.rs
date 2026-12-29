@@ -1,11 +1,11 @@
 //! The `grid` command: many files at once, straight to a volume.
 use crate::find;
-use sbp_raw::{filter::Filters, raw, volume::{Builder, Spec, NO_BED, PICK}};
+use sbp_raw::{filter::Filters, volume::{Builder, Spec, NO_BED, PICK}};
 use std::{fs, io::Write, sync::mpsc, thread};
 
 pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: 0.5, to: 6.0, area: [0.0; 4], pick: PICK };
-    let (mut flt, mut hf, mut out, mut bx, mut input) = (Filters::default(), false, String::new(), false, vec![]);
+    let (mut flt, mut hf, mut out, mut bx, mut input, mut level, mut ahead, mut right) = (Filters::default(), false, String::new(), false, vec![], false, 0.0, 0.0);
     let mut i = a.iter();
     while let Some(k) = i.next() {
         let mut val = || i.next().cloned().ok_or(format!("{k} needs a value"));
@@ -13,6 +13,7 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         match k.as_str() {
             "--cell" => s.cell = val()?.parse()?, "--dz" => s.dz = val()?.parse()?, "--reach" => s.reach = val()?.parse()?,
             "--from" => s.from = val()?.parse()?, "--to" => s.to = val()?.parse()?, "-o" => out = val()?, "--hf" => hf = true,
+            "--level" => level = true, "--ahead" => ahead = val()?.parse()?, "--right" => right = val()?.parse()?,
             "--box" => { let v: Vec<f64> = val()?.split(',').map(str::parse).collect::<Result<_, _>>()?; s.area = v.try_into().map_err(|_| "--box needs four numbers")?; bx = true; }
             k if k.starts_with('-') => return Err(format!("unknown option {k}").into()),
             k => input.push(k.to_string()),
@@ -20,7 +21,8 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if out.is_empty() { return Err("give an output name with -o".into()); }
     let files = crate::read_all(&find(&input)?);
-    let tracks: Vec<_> = files.iter().map(raw::track).collect();
+    let tracks: Vec<_> = files.iter().map(|f| crate::check::seated(f, ahead, right)).collect();
+    let low = if level { crate::check::levels(&files, &tracks) } else { vec![0.0; files.len()] };
     if !bx {
         s.area = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for q in tracks.iter().flatten().filter(|q| q[0].is_finite() && q[1].is_finite()) { s.area = [s.area[0].min(q[0]), s.area[1].min(q[1]), s.area[2].max(q[0]), s.area[3].max(q[1])]; }
@@ -35,9 +37,10 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             sc.spawn(move || for i in jobs.iter().skip(w).step_by(n) { if tx.send((*i, flt.apply(&files[*i], hf))).is_err() { break; } });
         }
         drop(tx);
-        for (i, e) in rx { b.add_line(i as u32, &files[i], &tracks[i], &e); }
+        for (i, e) in rx { b.add_line(i as u32, &files[i], &tracks[i], &e, low[i]); }
     });
-    let v = b.finish(&format!("{} channel; filters: {}", if hf { "high" } else { "low" }, flt.describe()))?;
+    let v = b.finish(&format!("{} channel; filters: {}{}", if hf { "high" } else { "low" }, flt.describe(), if level { ", lines matched in depth" } else { "" }))?;
+    if let Some(d) = std::path::Path::new(&out).parent() { fs::create_dir_all(d)?; }
     fs::write(format!("{out}.sbpv"), v.save())?;
 
     // Points for Blender: metres from the south-west corner, with strength and depth below the bed.

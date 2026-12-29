@@ -83,11 +83,13 @@ impl Builder {
     }
     pub fn touches(&self, track: &[[f64; 3]]) -> bool { track.iter().any(|q| self.cell(q[0], q[1]).is_some()) }
 
-    pub fn add_line(&mut self, line: u32, f: &RawFile, track: &[[f64; 3]], strength: &[Vec<f32>]) {
+    /// `lower` is how much deeper this line lies than the rest, m. It is taken off.
+    pub fn add_line(&mut self, line: u32, f: &RawFile, track: &[[f64; 3]], strength: &[Vec<f32>], lower: f64) {
         let (nz, s, dz) = (self.nz, self.spec.clone(), f.dz());
+        let zero = f.zero + lower / dz;
         let spans: Vec<(usize, usize)> = (0..nz).map(|k| {
             let d = s.from + k as f64 * s.dz;
-            let (a, b) = ((d / dz + f.zero).round(), ((d + s.dz) / dz + f.zero).round());
+            let (a, b) = ((d / dz + zero).round(), ((d + s.dz) / dz + zero).round());
             // Nothing was recorded above the first sample.
             if b <= 0.0 { return (0, 0); }
             (a.max(0.0) as usize, (b as usize).max(a.max(0.0) as usize + 1))
@@ -635,7 +637,7 @@ mod tests {
             (f, t, e)
         };
         let lines: Vec<_> = (0..6).map(line).collect();
-        let add = |b: &mut Builder, n: usize| b.add_line(n as u32, &lines[n].0, &lines[n].1, &lines[n].2);
+        let add = |b: &mut Builder, n: usize| b.add_line(n as u32, &lines[n].0, &lines[n].1, &lines[n].2, 0.0);
         let mut b = Builder::new(spec()).unwrap();
         for n in 0..6 { add(&mut b, n); }
         let whole = b.finish("x").unwrap();

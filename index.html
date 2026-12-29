@@ -7,17 +7,17 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=8c31a413">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=8c31a413","./tags.js":"./tags.js?v=8c31a413","./figure.js":"./figure.js?v=8c31a413","./site3d.js":"./site3d.js?v=8c31a413","./cuts.js":"./cuts.js?v=8c31a413","./methods.js":"./methods.js?v=8c31a413","./save.js":"./save.js?v=8c31a413","./labels.js":"./labels.js?v=8c31a413","./photo.js":"./photo.js?v=8c31a413","./phone.js":"./phone.js?v=8c31a413","./palettes.js":"./palettes.js?v=8c31a413"}}</script>
-<link rel="modulepreload" href="figure.js?v=8c31a413">
-<link rel="modulepreload" href="palettes.js?v=8c31a413">
-<link rel="modulepreload" href="cuts.js?v=8c31a413">
-<link rel="modulepreload" href="methods.js?v=8c31a413">
-<link rel="modulepreload" href="save.js?v=8c31a413">
-<link rel="modulepreload" href="labels.js?v=8c31a413">
-<link rel="modulepreload" href="photo.js?v=8c31a413">
-<link rel="modulepreload" href="phone.js?v=8c31a413">
-<script type="module" src="app.js?v=8c31a413"></script>
+<link rel="stylesheet" href="style.css?v=6f5ec011">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=6f5ec011","./tags.js":"./tags.js?v=6f5ec011","./figure.js":"./figure.js?v=6f5ec011","./site3d.js":"./site3d.js?v=6f5ec011","./cuts.js":"./cuts.js?v=6f5ec011","./methods.js":"./methods.js?v=6f5ec011","./save.js":"./save.js?v=6f5ec011","./labels.js":"./labels.js?v=6f5ec011","./photo.js":"./photo.js?v=6f5ec011","./phone.js":"./phone.js?v=6f5ec011","./palettes.js":"./palettes.js?v=6f5ec011"}}</script>
+<link rel="modulepreload" href="figure.js?v=6f5ec011">
+<link rel="modulepreload" href="palettes.js?v=6f5ec011">
+<link rel="modulepreload" href="cuts.js?v=6f5ec011">
+<link rel="modulepreload" href="methods.js?v=6f5ec011">
+<link rel="modulepreload" href="save.js?v=6f5ec011">
+<link rel="modulepreload" href="labels.js?v=6f5ec011">
+<link rel="modulepreload" href="photo.js?v=6f5ec011">
+<link rel="modulepreload" href="phone.js?v=6f5ec011">
+<script type="module" src="app.js?v=6f5ec011"></script>
 <script>
 // Phones, either way up, get their own layout.
 window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
@@ -147,7 +147,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <div id="parts" hidden>
       <div id="p-channel"><label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label></div>
       <div id="p-offset"><label title="How far the transducer is ahead of the GPS antenna. Use a minus for behind.">Transducer ahead <span><input data-tune="ahead" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><label title="How far the transducer is to the right of the GPS antenna, facing forward. Use a minus for the left.">To starboard <span><input data-tune="right" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><button type="button" id="use-offset" hidden></button></div>
-      <div id="p-sound"><label>Sound speed <span><input data-tune="sound" type="number" min="1300" max="1700" step="1"> m/s</span></label></div>
+      <div id="p-sound"><label>Sound speed <span><input data-tune="sound" type="number" min="1300" max="1700" step="1"> m/s</span></label><label title="Moves each line up or down so the bed agrees where lines cross. This takes out the tide. It reads every line first.">Line depths <select data-tune="level"><option value="0">As recorded</option><option value="1">Matched</option></select></label></div>
       <div id="p-filter">
         <p id="lost" class="warn" hidden></p>
         <label class="tick"><input type="checkbox" id="f-band"> Keep <input data-tune="low" type="number" min="1" max="30" step="0.5" aria-label="Lowest kHz kept"> to <input data-tune="high" type="number" min="2" max="35" step="0.5" aria-label="Highest kHz kept"> kHz</label>
@@ -158,7 +158,13 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
         <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
         <label title="Sets echoes weaker than this to zero. Hide weak cannot bring those back.">Zero under <input type="range" id="f-cut" min="0" max="20" step="1" value="0"><output></output></label>
         <label class="tick" title="Shows only where the echo gets stronger going down, like Algo 1P in Innomar's ISE"><input type="checkbox" id="f-rise"> Sharpen layers</label>
-        <label>Even out depth <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
+        <details id="more-f"><summary>More filters</summary><div>
+          <label title="Takes away this many times the average level of the water above the bed">Water noise <input type="range" id="f-water" min="0" max="3" step="0.25" value="0"><output></output></label>
+          <label title="Takes this share off the bed's own repeat, which shows at about twice its depth">Bed repeats <input type="range" id="f-multi" min="0" max="100" step="10" value="0"><output></output></label>
+          <label title="Takes out up and down movement quicker than about this many seconds. It flattens real humps that short as well.">Swell <input type="range" id="f-swell" min="0" max="5" step="0.5" value="0"><output></output></label>
+          <label title="Strengthens echoes by this much for every metre below the bed. It strengthens noise as well.">Gain a metre <input type="range" id="f-gain" min="0" max="20" step="1" value="0"><output></output></label>
+          <label title="Brings weak and strong depths to about the same strength, over this distance">Even out <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
+        </div></details>
       </div>
       <div id="p-volume">
         <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
