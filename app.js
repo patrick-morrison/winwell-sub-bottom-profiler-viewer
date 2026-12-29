@@ -4,6 +4,7 @@ import { makeSite, onBlack } from './site3d.js';
 import { palettes, colour } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
 import { methods } from './methods.js';
+import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
 
@@ -55,7 +56,7 @@ function show(v) {
   for (const b of all('nav button')) b.setAttribute('aria-pressed', b.dataset.go === v);
   if (v === 'lines') { map?.resize(); paint(); } tellHow();
 }
-const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); } else show(lines.length ? 'lines' : 'start'); });
+const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); overhead(); } else show(lines.length ? 'lines' : 'start'); });
 for (const b of all('nav button')) b.onclick = () => go(b.dataset.go);
 
 // Drag the edges between the list, map and section. The sizes are remembered.
@@ -170,7 +171,7 @@ function setZone() {
 function rezone() { setZone(); for (const l of lines) l.fixes = l.path.map(p => georef(p[1], p[2])); fitCoordinates(); }
 $('zone').append(...['S', 'N'].flatMap(h => Array.from({ length: 60 }, (_, i) => new Option(`${i + 1} ${h}`)))); $('zone').value = '50 S';
 try { const z = localStorage.getItem('zone'); if (z) $('zone').value = z; } catch { /* storage is off */ }
-$('zone').onchange = attempt(async () => { try { localStorage.setItem('zone', $('zone').value); } catch { /* storage is off */ } spans = []; paintRules(); rezone(); await drawMap(); await gridSea(); slice(); });
+$('zone').onchange = attempt(async () => { try { localStorage.setItem('zone', $('zone').value); } catch { /* storage is off */ } spans = []; paintRules(); rezone(); await drawMap(); await gridSea(); slice(); overhead(); });
 function makeCut(name, path, drawn) {
   const i = volume.info, length = path.reduce((a, p, k) => a + (k && Math.hypot(p[0] - path[k - 1][0], p[1] - path[k - 1][1])), 0), id = Math.max(0, ...lines.map(l => l.id)) + 1;
   return { ...makeLine(id, name, null, { fixes: path.map(p => georef(...p)), time: '', length, pings: Math.max(50, Math.ceil(length / i.cell * 2)), samples: Math.ceil(i.to / i.dz), dz: i.dz, zero: 0 }), on: true, cut: { path }, drawn };
@@ -350,7 +351,7 @@ $('saveall').onclick = attempt(async () => {
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea'];
+const KEPT = ['gain', 'floor', 'palette', 'l-sea', 'hf', 'f-band', 'f-ring', 'f-spike', 'f-median', 'f-stack', 'f-post', 'f-cut', 'f-noise', 'f-agc', 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 'g-opacity'];
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
@@ -412,7 +413,7 @@ async function drawMap() {
   let ready; mapReady = new Promise(r => { ready = r; });
   map = new maplibregl.Map({
     container: 'map', bounds: b, fitBoundsOptions: { padding }, maxZoom: 24, attributionControl: { compact: false }, canvasContextAttributes: { preserveDrawingBuffer: true },
-    style: { version: 8, sources: { photo: { type: 'raster', tileSize: 256, maxzoom: 19, tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'], attribution: 'Imagery: Esri, Maxar, Earthstar Geographics' } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': '#dfe5e8' } }, { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-saturation': -0.35 } }] },
+    style: { version: 8, sources: { photo: { type: 'raster', tileSize: 256, maxzoom: CLOSEST, tiles: [TILES], attribution: CREDIT } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': '#dfe5e8' } }, { id: 'photo', type: 'raster', source: 'photo', paint: { 'raster-saturation': -0.35 } }] },
   });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true })); map.addControl(new maplibregl.ScaleControl(), 'bottom-left');
   map.on('error', e => { if (e.sourceId !== 'photo') console.warn(e.error?.message); });
@@ -453,7 +454,7 @@ $('savemap').onclick = () => {
     const h = map.getContainer().clientHeight / 2, per = map.unproject([0, h]).distanceTo(map.unproject([100, h])) / 100 / k, bar = nice(c.width / 6 * per), w = bar / per, x = 24 * k, b = c.height - 24 * k;
     g.fillStyle = '#fff'; g.fillRect(x - 10 * k, b - 26 * k, w + 20 * k, 36 * k); g.strokeStyle = g.fillStyle = '#17202a'; g.lineWidth = 2 * k; g.beginPath(); g.moveTo(x, b); g.lineTo(x + w, b); g.stroke(); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; g.fillText(metres(bar), x + w / 2, b - 8 * k);
     g.save(); g.translate(c.width - 34 * k, 44 * k); g.fillStyle = '#fff'; g.beginPath(); g.arc(0, 0, 20 * k, 0, 7); g.fill(); g.rotate(-map.getBearing() * Math.PI / 180); g.fillStyle = '#17202a'; g.beginPath(); g.moveTo(0, -14 * k); g.lineTo(6 * k, 2 * k); g.lineTo(-6 * k, 2 * k); g.fill(); g.fillText('N', 0, 14 * k); g.restore();
-    g.font = `${10 * k}px system-ui`; g.textAlign = 'right'; g.fillStyle = '#fff'; g.fillText('Imagery: Esri, Maxar, Earthstar Geographics', c.width - 8 * k, c.height - 8 * k);
+    g.font = `${10 * k}px system-ui`; g.textAlign = 'right'; g.fillStyle = '#fff'; g.fillText(CREDIT, c.width - 8 * k, c.height - 8 * k);
     c.toBlob(o => download(URL.createObjectURL(o), `${slug(siteName())}_map.png`));
   }); map.triggerRepaint();
 };
@@ -596,11 +597,19 @@ function limits() { const top = val('v-top'); return { level: Math.max(1, Math.r
 /** Instant part of a cut, done by the graphics card. */
 function cut() {
   if (!volume) return; const l = limits(), n = val('v-speck');
-  site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked });
+  site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked, photo: $('s-photo').checked && !$('s-photobox').hidden, photoOpacity: val('g-opacity') });
   site.style({ level: (l.level - 1) / 254 - 1e-4, top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
   site.seaStyle({ shape: $('m-shape').value, opacity: val('m-opacity'), nudge: val('m-nudge') });
-  tell(l, n); refine(); tellHow();
+  tell(l, n); refine(); overhead(); tellHow();
 }
+/** The satellite photo at 0 m, half as wide again as the site. Fetched once it is asked for. */
+let over = '', rise = false;
+const overhead = latest(async () => {
+  const can = !!volume && !!fit && !(isCut() && local), was = $('s-photobox').hidden; $('s-photobox').hidden = !can; if (can === was) cutSoon();
+  if (!can || !$('s-photo').checked || view() !== 'site') return;
+  const { area: a, nx, ny, cell } = volume.info, [e, n, w, h] = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2, nx * cell * 1.5, ny * cell * 1.5], at = [[-1, 1], [1, 1], [-1, -1]].map(([x, y]) => fit.ll(e + x * w / 2, n + y * h / 2)), k = JSON.stringify([at, w, h]); if (over === k) { if (rise) site.view('over', true); rise = false; return; }
+  over = k; site.setPhoto(null); const p = await photoOver(...at); if (p) { site.setPhoto(p, w, h); if (rise) site.view('over', true); } else { over = ''; say('Could not load the satellite photo', true); } rise = false;
+});
 /** Slower part: which bodies are specks, and the surfaces. */
 let refined = '';
 const refine = latest(async () => {
@@ -614,7 +623,8 @@ function paintSeaKey() {
   const d = document.createElement('div'); d.append(...[`${volume.seaRange[0].toFixed(1)} m`, 'Multibeam', `${volume.seaRange[1].toFixed(1)} m`].map(t => Object.assign(document.createElement('span'), { textContent: t }))); $('seakey').replaceChildren(bar(palettes[p === 'grey' ? 'greyOnBlack' : p]), d);
 }
 function tell(l, n) {
-  for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`], ['m-opacity', `${Math.round(val('m-opacity') * 100)}%`], ['m-nudge', cm(val('m-nudge'))]]) $(id).nextElementSibling.textContent = t;
+  for (const [id, t] of [['v-top', cm(l.top)], ['v-bottom', cm(l.bottom)], ['v-speck', n ? `<${2 ** n}` : 'off'], ['v-stretch', `${val('v-stretch')}×`], ['v-size', `${val('v-size')}×`], ['v-opacity', `${Math.round(val('v-opacity') * 100)}%`], ['m-opacity', `${Math.round(val('m-opacity') * 100)}%`], ['m-nudge', cm(val('m-nudge'))], ['g-opacity', `${Math.round(val('g-opacity') * 100)}%`]]) $(id).nextElementSibling.textContent = t;
+  const photo = $('s-photo').checked && !$('s-photobox').hidden; $('g-more').hidden = $('g-credit').hidden = !photo;
   const seen = !$('s-seabox').hidden, on = seen && $('s-sea').checked; $('m-quick').hidden = !on; $('m-more').hidden = !seen; $('seakey').hidden = !on; if (on) paintSeaKey();
   const p = $('v-palette').value, only = $('s-surface').checked && !$('s-points').checked, depth = $('v-colour').value === 'depth' || only; $('v-colour').disabled = only; $('volname').textContent = $('s-fence').checked && now ? `${volume.name}, ${called(now)}` : volume.name;
   const k = `${p} ${depth} ${depth ? `${l.top} ${l.bottom}` : ''}`; if (tell.k === k) return; tell.k = k;
@@ -622,7 +632,9 @@ function tell(l, n) {
   const d = document.createElement('div'); d.innerHTML = depth ? `<span>${cm(l.top)}</span><span>below bed</span><span>${cm(l.bottom)}</span>` : '<span>Weaker</span><span>Stronger</span>'; $('key').replaceChildren(c, d);
 }
 const cutSoon = frameOnce(cut);
-for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-sea']) $(id).addEventListener('input', cutSoon);
+for (const id of ['v-level', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-sea', 's-photo', 'g-opacity']) $(id).addEventListener('input', cutSoon);
+// Ticked by hand, the view moves back to take in the photo.
+$('s-photo').addEventListener('change', () => { rise = $('s-photo').checked; });
 $('s-fence').addEventListener('input', () => { showFence(); cutSoon(); });
 /** The current line as a curtain in the 3D. */
 const showFence = frameOnce(() => {
@@ -630,7 +642,7 @@ const showFence = frameOnce(() => {
   const c = document.createElement('canvas'); c.width = now.image.cols; c.height = 400; const o = options(now, 1, true); drawSection(c, now.image, o); site.setFence(now.path, c, o.from, o.to); $('volname').textContent = `${volume.name}, ${called(now)}`;
 });
 $('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclick = () => site?.view('side', true); $('v-reset').onclick = () => site?.view('home', true);
-$('v-image').onclick = () => download(site.image(), `${slug(volume.name)}_3d.png`);
+$('v-image').onclick = () => download(site.image($('g-credit').hidden ? '' : CREDIT), `${slug(volume.name)}_3d.png`);
 $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob([await ask('save')])), `${slug(volume.name)}.sbpv`));
 
 // ---- methods ------------------------------------------------------------
@@ -647,7 +659,7 @@ function facts() {
     colour: `Full colour is the 97th percentile of strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}. Below ${Math.round(val('floor') * 100)}% of that is hidden.`,
     area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
     unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), speck: val('v-speck') && 2 ** val('v-speck'),
-    sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
+    photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
 }
 const tellHow = frameOnce(() => {

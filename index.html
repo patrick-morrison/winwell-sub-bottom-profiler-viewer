@@ -7,9 +7,9 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=05b71111">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=05b71111","./figure.js":"./figure.js?v=05b71111","./site3d.js":"./site3d.js?v=05b71111","./cuts.js":"./cuts.js?v=05b71111","./methods.js":"./methods.js?v=05b71111","./palettes.js":"./palettes.js?v=05b71111"}}</script>
-<script type="module" src="app.js?v=05b71111"></script>
+<link rel="stylesheet" href="style.css?v=07d1dae5">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=07d1dae5","./figure.js":"./figure.js?v=07d1dae5","./site3d.js":"./site3d.js?v=07d1dae5","./cuts.js":"./cuts.js?v=07d1dae5","./methods.js":"./methods.js?v=07d1dae5","./photo.js":"./photo.js?v=07d1dae5","./palettes.js":"./palettes.js?v=07d1dae5"}}</script>
+<script type="module" src="app.js?v=07d1dae5"></script>
 </head>
 <body data-view="start">
 <header>
@@ -88,7 +88,7 @@
   <div id="busy" role="status" hidden><i></i><span></span></div>
   <div id="bar">
     <fieldset><legend>Show</legend>
-      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label>
+      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label><label id="s-photobox" title="Satellite photo at 0 m, half as wide again as the site" hidden><input type="checkbox" id="s-photo"><span>Satellite</span></label>
     </fieldset>
     <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="grey">Greyscale</option><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option></select></div>
     <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
@@ -106,6 +106,9 @@
         <label>Multibeam <input id="m-opacity" type="range" min="0.1" max="1" step="0.05" value="0.75"><output></output></label>
         <label>Raise <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
       </div>
+      <div id="g-more" hidden><hr>
+        <label>Satellite <input id="g-opacity" type="range" min="0.1" max="1" step="0.05" value="0.6"><output></output></label>
+      </div>
       <div id="rebuild" hidden><hr>
         <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
         <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
@@ -118,7 +121,7 @@
   </div>
   <div id="scale" title="True at the middle of the view" hidden><span></span><i></i></div>
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
-  <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
+  <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span><small id="g-credit" hidden>Imagery: Esri, Maxar, Earthstar Geographics</small></div>
 </main>
 <section id="how" aria-label="Methods" hidden>
   <div class="row"><h2>Methods</h2><button id="how-close" aria-label="Close methods">×</button></div>

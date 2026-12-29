@@ -39,6 +39,7 @@ export function methods(s) {
   if (i || s.kind === 'raw') add('Bed', [`First echo to reach ${s.pick}% of the column's peak strength, or of the site's usual peak if that is lower. Picks over 30 cm from those around them are replaced, then smoothed over 5 × 5 voxels.`, s.agree != null && `Crossing lines agree to ${Math.round(s.agree)} cm (median).`], ...(s.kind === 'saved' ? [] : [PICK]));
   if (s.kind !== 'raw' && s.sections) add('Section', [s.tracks ? 'Cut from the volume along the survey lines in the file.' : `Cut from the volume${s.step ? ` every ${size(s.step)}` : ''}.`, 'Values are blended from the four nearest columns.', s.colour]);
   if (i) add('3D', ['Strength on a log scale, from the 40th to the 99.95th percentile.', `Showing ${size(s.top)} to ${size(s.bottom)} below the bed, above ${s.level}% strength.`, s.speck && `Groups under ${s.speck} voxels are hidden.`]);
+  if (i && s.photo) add('Satellite', ['Esri World Imagery, laid flat at 0 m depth and half as wide again as the site. Dark water is brightened.']);
   if (s.sea) add('Multibeam', [`Gridded at ${size(s.sea)}, with small gaps filled.`, s.lift != null && `In 3D, moved ${s.lift < 0 ? 'down' : 'up'} ${Math.abs(s.lift).toFixed(2)} m by the median difference from the bed.`, 'On sections, each line is matched on its own.']);
   return steps;
 }

@@ -48,8 +48,12 @@ export function makeSite(canvas, host) {
       }` })), seabed = new THREE.Group(); cloud.visible = false; cloud.frustumCulled = false; cloud.renderOrder = 3;
   const fence = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, alphaTest: 0.02 }));
   sea.visible = fence.visible = false; sea.frustumCulled = fence.frustumCulled = false; sea.renderOrder = 3;
+  // Satellite photo at 0 m. Drawn last from above and first from below, so what is behind it shows through.
+  const photo = new THREE.Group(), photoMats = [THREE.FrontSide, THREE.BackSide].map(side => new THREE.MeshBasicMaterial({ side, transparent: true, depthWrite: false })), flat = new THREE.PlaneGeometry().rotateX(-Math.PI / 2);
+  photoMats.forEach((m, i) => { const o = new THREE.Mesh(flat, m); o.renderOrder = i ? 0 : 4; photo.add(o); });
+  photo.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => new THREE.Vector3(x / 2, 0, z / 2))), new THREE.LineBasicMaterial({ color: 0xadb5bd }))); photo.visible = false; let photoOn = false;
   points.frustumCulled = surface.frustumCulled = bed.frustumCulled = false; surface.visible = bed.visible = false; points.renderOrder = 2; bed.renderOrder = 1;
-  seabed.add(sea, cloud); shift.add(points, surface, bed, seabed, fence);
+  seabed.add(sea, cloud); shift.add(points, surface, bed, seabed, fence, photo);
   let painted = '', info = null, bedMid = 0, depths = null, look = { palette: 'magma', by: 'strength' };
 
   function paint() {
@@ -67,7 +71,10 @@ export function makeSite(canvas, host) {
   let own = null; const setHome = v => { own = v; };
   function view(where = 'home', smooth = false) {
     size(); const w = canvas.clientWidth, h = canvas.clientHeight; if (!w || !h) { needView = true; return; }
-    needView = false; const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d] }[where]), at = new THREE.Vector3();
+    needView = false; const d = span() * 1.05 / Math.min(1.6, w / h), to = new THREE.Vector3(...{ home: [-0.42 * d, 0.6 * d, 0.72 * d], top: [0, 1.25 * d, 0.001 * d], side: [0, 0.05 * d, 1.1 * d], over: [0, 0, 1] }[where]), at = new THREE.Vector3();
+    // With the photo on, both it and the bed below are in sight.
+    const up = shift.position.y * stretch.scale.y; if (photo.visible && where === 'top') to.y = Math.max(to.y, up + d);
+    if (where === 'over') { const wide = Math.hypot(photo.scale.x, photo.scale.z), far = 0.6 * Math.max(wide / (w / h), up + wide * 0.4) / Math.tan(Math.PI / 8); at.set(0, up * 0.45, 0); to.set(-0.47, 0.4, 0.79).multiplyScalar(far).add(at); }
     // Step back on a narrower window so the same width still fits.
     if (where === 'home' && own) { at.set(...own.at); to.set(...own.from).sub(at).multiplyScalar(Math.max(1, own.aspect / (w / h))).add(at); }
     if (smooth) move = { t: performance.now(), a: camera.position.clone(), b: to, c: orbit.target.clone(), d: at }; else { move = null; orbit.target.copy(at); camera.position.copy(to); orbit.update(); } draw();
@@ -132,6 +139,12 @@ export function makeSite(canvas, host) {
     fence.material.map?.dispose(); fence.material.map = new THREE.CanvasTexture(picture); fence.material.map.colorSpace = THREE.SRGBColorSpace; fence.material.needsUpdate = true; draw();
   }
 
+  /** A north-up picture, w by h metres, over the middle of the volume. */
+  function setPhoto(picture, w, h) {
+    photoMats[0].map?.dispose(); const t = picture && new THREE.CanvasTexture(picture); if (t) { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; photo.scale.set(w, 1, h); }
+    for (const m of photoMats) { m.map = t; m.needsUpdate = true; } photo.visible = photoOn && !!t; draw();
+  }
+
   // The headset code is only fetched where there is a headset, once there is something to show in it.
   let headset = null, asked = false;
   async function wear() {
@@ -159,11 +172,11 @@ export function makeSite(canvas, host) {
     orbit.update(); if (dirty) { dirty = false; renderer.render(scene, camera); scaleBar(); }
   });
   return {
-    get headset() { return headset; }, setVolume, setPoints, setBodies, setSurface, setSea, seaPaint, seaStyle, setFence, setHome, view,
-    show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; draw(); },
+    get headset() { return headset; }, setVolume, setPoints, setBodies, setSurface, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view,
+    show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; photoOn = o.photo; photo.visible = o.photo && !!photoMats[0].map; for (const m of photoMats) m.opacity = o.photoOpacity; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.top} ${o.bottom}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); headset?.changed(o.size); },
-    image() { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); renderer.render(scene, camera); 
+    image(credit) { const bg = scene.background; scene.background = new THREE.Color(0x0b0e11); renderer.render(scene, camera); 
       const c = document.createElement('canvas'), g = c.getContext('2d'), k = renderer.getPixelRatio(); c.width = canvas.width; c.height = canvas.height; g.drawImage(canvas, 0, 0); scene.background = bg; draw();
-      scaleBar(); const x = c.width - 16 * k, y = c.height - 18 * k, w = ruleNow.width * k; g.fillStyle = '#fff'; g.fillRect(x - w, y, w, 2 * k); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.fillText(ruleNow.text, x - w / 2, y - 6 * k); return c.toDataURL('image/png'); },
+      scaleBar(); const x = c.width - 16 * k, y = c.height - 18 * k, w = ruleNow.width * k; g.fillStyle = '#fff'; g.fillRect(x - w, y, w, 2 * k); g.font = `${12 * k}px system-ui`; g.textAlign = 'center'; g.fillText(ruleNow.text, x - w / 2, y - 6 * k); if (credit) { g.font = `${10 * k}px system-ui`; g.textAlign = 'left'; g.fillText(credit, 16 * k, c.height - 16 * k); } return c.toDataURL('image/png'); },
   };
 }
