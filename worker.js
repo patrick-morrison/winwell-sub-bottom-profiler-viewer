@@ -32,7 +32,8 @@ const does = {
     for (let i = 0; i < jobs.length; i++) { await open(jobs[i]); go(x.grid_add(nums(filters), hf)); postMessage({ progress: (i + 1) / jobs.length }); }
     return json(go(x.grid_finish(nums(filters), hf)));
   },
-  async ascii({ files }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0)); } return json(go(x.ascii_finish())); },
+  tune({ sound }) { current = null; x.tune(sound); },
+  async ascii({ files, unit, cell, pick }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0, unit)); } return json(go(x.ascii_finish(cell, pick))); },
   async load({ file }) { const b = await bytes(file); return json(go(x.load(put(b), b.length))); },
   base: ({ level }) => go(x.base(level)),
   bodies: ({ level, top, bottom }) => go(x.bodies(level, top, bottom)),

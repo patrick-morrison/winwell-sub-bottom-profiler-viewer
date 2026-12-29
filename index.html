@@ -7,15 +7,16 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=b3ae89d5">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=b3ae89d5","./figure.js":"./figure.js?v=b3ae89d5","./site3d.js":"./site3d.js?v=b3ae89d5","./cuts.js":"./cuts.js?v=b3ae89d5","./palettes.js":"./palettes.js?v=b3ae89d5"}}</script>
-<script type="module" src="app.js?v=b3ae89d5"></script>
+<link rel="stylesheet" href="style.css?v=ea558566">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=ea558566","./figure.js":"./figure.js?v=ea558566","./site3d.js":"./site3d.js?v=ea558566","./cuts.js":"./cuts.js?v=ea558566","./methods.js":"./methods.js?v=ea558566","./palettes.js":"./palettes.js?v=ea558566"}}</script>
+<script type="module" src="app.js?v=ea558566"></script>
 </head>
 <body data-view="start">
 <header>
   <strong>Winwell sub-bottom profiling viewer</strong>
   <nav aria-label="View"><button data-go="lines" aria-pressed="true">Lines</button><button data-go="site" aria-pressed="false" disabled>3D</button></nav>
   <span id="status" role="status"></span>
+  <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Each step from the files to what you see">Methods</button>
   <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv">Add files</label>
 </header>
 
@@ -63,7 +64,7 @@
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
         <div class="rawonly"><hr>
         <label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label>
-        <label><input type="checkbox" id="f-band" checked> Keep 5–15 kHz</label>
+        <label><input type="checkbox" id="f-band" checked> <span id="f-bandname">Keep 5–15 kHz</span></label>
         <label><input type="checkbox" id="f-ring"> Remove ringing</label>
         <label><input type="checkbox" id="f-spike" checked> Remove spikes</label>
         <label>Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="3"><output></output></label>
@@ -115,6 +116,10 @@
   <div id="views"><button id="v-reset">Home</button><button id="v-top-view">Top</button><button id="v-side-view">Side</button></div>
   <div id="legend"><b id="volname"></b><div id="key"></div><div id="seakey" hidden></div><span id="keys">↑ ↓ peel down<span id="linekeys" hidden> · ← → next line</span></span></div>
 </main>
+<section id="how" aria-label="Methods" hidden>
+  <div class="row"><h2>Methods</h2><button id="how-close" aria-label="Close methods">×</button></div>
+  <form><ol></ol><p>Steps and defaults are this viewer's own. Check results against Innomar's ISE.</p><div class="row" id="how-again"><button type="submit" disabled>Import again</button><button type="button" id="how-reset">Defaults</button></div></form>
+</section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
   <input id="m-text" placeholder="Type a label, then Enter" aria-label="Label text" maxlength="200" autocomplete="off">
   <button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-copyll" title="Decimal degrees, WGS84, with depth">Copy lat, long<small id="m-ll"></small></button><button id="m-copyen" title="Metres, with depth">Copy east, north<small id="m-en"></small></button>

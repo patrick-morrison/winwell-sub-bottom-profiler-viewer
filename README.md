@@ -21,9 +21,10 @@ Open the viewer in the headset's browser, go to 3D and press **View in AR**. Pin
 
 ## Before you rely on it
 
-- The `.raw` reader was worked out from one survey with one system. Check your results against Innomar's ISE software.
+- The `.raw` reader was worked out from two surveys with two systems. Check your results against Innomar's ISE software.
 - Coordinates need to be in metres, in UTM or MGA. ASCII files don't give their zone, so set it on the map. It starts at 50 S (Perth).
-- Depths are below the transducer, with no tide correction.
+- Depths are below the transducer, with no tide correction. Where the file has a corrected height for every ping, that is used too.
+- **Methods** lists every step from the files to the picture, with the values used. Change some of them there and press **Import again**.
 - Multibeam is shifted up or down to match the profiler's bed. The 3D settings show by how much.
 
 ## Credits

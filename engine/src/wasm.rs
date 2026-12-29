@@ -7,7 +7,9 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct State { file: Option<raw::RawFile>, build: Option<Builder>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
     // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
-    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize }
+    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize,
+    // Sound speed to use in place of the one in each raw file, m/s. 0 keeps the file's own.
+    sound: f64 }
 thread_local!(static S: RefCell<State> = RefCell::default());
 
 fn run(f: impl FnOnce(&mut State) -> Result<Vec<u8>, String>) -> u32 {
@@ -29,12 +31,14 @@ fn filters(v: &[f64]) -> Filters {
 #[no_mangle] pub extern "C" fn out_len() -> usize { S.with(|s| s.borrow().out.len()) }
 #[no_mangle] pub extern "C" fn out_split() -> usize { S.with(|s| s.borrow().split) }
 
+/// Sets the sound speed for raw files opened from here on. 0 keeps each file's own.
+#[no_mangle] pub extern "C" fn tune(sound: f64) { S.with(|s| { let mut s = s.borrow_mut(); s.sound = sound; s.file = None; }) }
 /// Reads a raw file and keeps it as the current one. Replies with its details as JSON.
 #[no_mangle] pub unsafe extern "C" fn open(p: *mut u8, n: usize) -> u32 {
     let b = take(p, n);
     run(|s| {
         s.file = None;
-        let f = raw::parse("file", &b).map_err(|e| e.0)?;
+        let f = raw::parse_at("file", &b, s.sound).map_err(|e| e.0)?;
         if f.pings.is_empty() { return Err("no pings in this file".into()); }
         let (t, q) = (raw::track(&f), &f.pings);
         let len: f64 = t.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).filter(|d| d.is_finite()).sum();
@@ -47,8 +51,8 @@ fn filters(v: &[f64]) -> Filters {
             fixes += &format!("[{i},{:.7},{:.7},{:.2},{:.2}]", p.lon, p.lat, t[i][0], t[i][1]);
         }
         let clean = |s: &str| s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect::<String>();
-        let j = format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"cut\":{},\"fixes\":[{fixes}]}}",
-            clean(&q[0].date), clean(&q[0].time), q.len(), f.samples, f.dz(), f.sample_rate, f.sound_speed, f.lf_hz, f.hf_hz, q[q.len() - 1].clock_ms.wrapping_sub(q[0].clock_ms) as f64 / 1000.0, len,
+        let j = format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"zero\":{:.4},\"start\":{},\"corrected\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"cut\":{},\"fixes\":[{fixes}]}}",
+            clean(&q[0].date), clean(&q[0].time), q.len(), f.samples, f.dz(), f.zero, f.start, f.corrected, f.sample_rate, f.sound_speed, f.lf_hz, f.hf_hz, q[q.len() - 1].clock_ms.wrapping_sub(q[0].clock_ms) as f64 / 1000.0, len,
             100.0 * q.iter().filter(|p| p.fix == 4).count() as f64 / q.len() as f64, f.trailing_bytes > 0);
         s.file = Some(f);
         Ok(j.into_bytes())
@@ -85,12 +89,12 @@ fn filters(v: &[f64]) -> Filters {
     })
 }
 
-/// cell, dz, reach, from, to, then the four area numbers.
+/// cell, dz, reach, from, to, the four area numbers, then the bed threshold.
 #[no_mangle] pub unsafe extern "C" fn grid_begin(p: *mut u8) -> u32 {
-    let v = nums(p, 9);
+    let v = nums(p, 10);
     run(|s| {
         s.vol = None; s.at.clear(); s.build = None;
-        s.build = Some(Builder::new(Spec { cell: v[0], dz: v[1], reach: v[2], from: v[3], to: v[4], area: [v[5], v[6], v[7], v[8]] })?);
+        s.build = Some(Builder::new(Spec { cell: v[0], dz: v[1], reach: v[2], from: v[3], to: v[4], area: [v[5], v[6], v[7], v[8]], pick: v[9] })?);
         Ok(vec![])
     })
 }
@@ -114,11 +118,13 @@ fn filters(v: &[f64]) -> Filters {
     })
 }
 /// Reads one ASCII export. `first` starts afresh; more files can then be added to it.
-#[no_mangle] pub unsafe extern "C" fn ascii_add(p: *mut u8, n: usize, first: u32) -> u32 {
+/// `unit` turns its depths into metres, or 0 works that out from their spacing.
+#[no_mangle] pub unsafe extern "C" fn ascii_add(p: *mut u8, n: usize, first: u32, unit: f64) -> u32 {
     let b = take(p, n);
     run(|s| {
         if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.tenths = false; s.files = 0; }
         let (mut pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
+        let k = if unit > 0.0 { unit } else { k };
         drop(b);
         for q in &mut pts { q[2] *= k; }
         s.tracks.extend(tracks(&pts).into_iter().map(|t| (s.files, t)));
@@ -127,8 +133,8 @@ fn filters(v: &[f64]) -> Filters {
         Ok(vec![])
     })
 }
-/// The files read so far as one volume, using voxels that suit their own spacing.
-#[no_mangle] pub extern "C" fn ascii_finish() -> u32 {
+/// The files read so far as one volume. A `width` of 0 uses voxels that suit their own spacing.
+#[no_mangle] pub extern "C" fn ascii_finish(width: f64, pick: f64) -> u32 {
     run(|s| {
         let pts = std::mem::take(&mut s.pts);
         if pts.is_empty() { return Err("no X Y Z strength rows found".into()); }
@@ -138,14 +144,16 @@ fn filters(v: &[f64]) -> Filters {
         let (x, y, z) = (r(0), r(1), r(2));
         let (near, far) = (z.0.abs().min(z.1.abs()), z.0.abs().max(z.1.abs()));
         let dz = step(2, 1000.0).max(0.02);
-        let mut cell = step(0, 100.0).max(step(1, 100.0)).max(0.1);
+        let mut cell = if width > 0.0 { width } else { step(0, 100.0).max(step(1, 100.0)).max(0.1) };
         // Coarser where a wide area would otherwise need too much memory.
         while ((x.1 - x.0) / cell + 2.0) * ((y.1 - y.0) / cell + 2.0) * ((far - near) / dz + 2.0) > 60e6 { cell *= 1.5; }
         // Depths are written to the centimetre, so centre each one in its voxel or some rows come out empty.
-        let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near - dz / 2.0, to: far + dz / 2.0, area: [x.0, y.0, x.1, y.1] })?;
+        let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near - dz / 2.0, to: far + dz / 2.0, area: [x.0, y.0, x.1, y.1], pick })?;
         b.add_points(&pts, 1.0);
         drop(pts);
         let mut v = b.finish(if s.tenths { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
+        v.info.pop();
+        v.info += &format!(",\"unit\":{}}}", if s.tenths { 0.1 } else { 1.0 });
         if !s.tracks.is_empty() {
             let t: Vec<String> = s.tracks.iter().map(|(f, t)| format!("{{\"file\":{f},\"path\":[{}]}}", t.iter().map(|q| format!("[{:.2},{:.2}]", q[0], q[1])).collect::<Vec<_>>().join(","))).collect();
             v.info.pop();

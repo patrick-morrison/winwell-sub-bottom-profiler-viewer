@@ -1,6 +1,6 @@
 //! Average pings into voxels, fill narrow gaps between lines, pick the bed, then cut out
 //! points, surfaces and plans.
-use crate::raw::{RawFile, START_SAMPLE};
+use crate::raw::RawFile;
 use std::collections::HashMap;
 
 pub const NO_BED: u16 = u16::MAX;
@@ -17,7 +17,11 @@ pub struct Spec {
     pub to: f64,
     /// East, north of the south-west corner, then of the north-east corner.
     pub area: [f64; 4],
+    /// Share of the usual peak strength that the first echo must reach to count as the bed.
+    pub pick: f64,
 }
+/// The share used unless another is asked for.
+pub const PICK: f64 = 0.4;
 
 pub struct Builder {
     spec: Spec, nx: usize, ny: usize, nz: usize,
@@ -35,9 +39,9 @@ fn peak(v: &[f32]) -> f32 { v.iter().cloned().fold(0.0, f32::max) }
 fn middle(mut v: Vec<f32>) -> f32 { v.sort_by(f32::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) }
 /// First return that counts as the bed. `usual` is the usual peak nearby: without it, a buried
 /// object that echoes louder than the bed would be picked in its place.
-fn first_return(v: &[f32], usual: f32) -> Option<usize> {
+fn first_return(v: &[f32], usual: f32, share: f64) -> Option<usize> {
     let m = peak(v).min(usual);
-    if m > 0.0 { v.iter().position(|a| *a >= 0.4 * m) } else { None }
+    if m > 0.0 { v.iter().position(|a| *a >= share as f32 * m) } else { None }
 }
 
 impl Builder {
@@ -60,13 +64,15 @@ impl Builder {
         let (nz, s, dz) = (self.nz, self.spec.clone(), f.dz());
         let spans: Vec<(usize, usize)> = (0..nz).map(|k| {
             let d = s.from + k as f64 * s.dz;
-            let a = (d / dz + START_SAMPLE).round().max(0.0) as usize;
-            (a, (((d + s.dz) / dz + START_SAMPLE).round() as usize).max(a + 1))
+            let (a, b) = ((d / dz + f.zero).round(), ((d + s.dz) / dz + f.zero).round());
+            // Nothing was recorded above the first sample.
+            if b <= 0.0 { return (0, 0); }
+            (a.max(0.0) as usize, (b as usize).max(a.max(0.0) as usize + 1))
         }).collect();
         let mut cols = vec![];
         for (q, e) in track.iter().zip(strength) {
             let Some(c) = self.cell(q[0], q[1]) else { continue };
-            let col: Vec<f32> = spans.iter().map(|&(a, b)| if b > e.len() { 0.0 } else { e[a..b].iter().sum::<f32>() / (b - a) as f32 }).collect();
+            let col: Vec<f32> = spans.iter().map(|&(a, b)| if b > e.len() || b == 0 { 0.0 } else { e[a..b].iter().sum::<f32>() / (b - a) as f32 }).collect();
             for (a, b) in self.sum[c * nz..(c + 1) * nz].iter_mut().zip(&col) { *a += b; }
             self.hits[c] += 1;
             self.pings += 1;
@@ -74,7 +80,7 @@ impl Builder {
         }
         let usual = middle(cols.iter().map(|q| peak(&q.1)).collect());
         let mut picks: HashMap<usize, (f32, u32)> = HashMap::new();
-        for (c, col) in cols { if let Some(k) = first_return(&col, usual) { let p = picks.entry(c).or_default(); p.0 += k as f32; p.1 += 1; } }
+        for (c, col) in cols { if let Some(k) = first_return(&col, usual, s.pick) { let p = picks.entry(c).or_default(); p.0 += k as f32; p.1 += 1; } }
         for (c, (a, n)) in picks { self.beds.entry(c).or_default().push(a / n as f32 * s.dz as f32); }
         self.lines += 1;
     }
@@ -138,7 +144,7 @@ impl Builder {
             if sum <= 0.0 { continue; }
             let o = y * nx + x;
             for v in &mut col { *v /= sum; }
-            first[o] = first_return(&col, usual);
+            first[o] = first_return(&col, usual, s.pick);
             for (a, v) in vox[o * nz..(o + 1) * nz].iter_mut().zip(&col) { *a = 1 + ((v.max(1.0).ln() - lo) / (hi - lo) * 254.0).clamp(0.0, 254.0) as u8; }
         } }
         // Bed: the first return, without picks far from those within about 1.5 m, then a 5 x 5 median.
@@ -155,8 +161,8 @@ impl Builder {
             Some(if k.abs_diff(m) > odd { m } else { k })
         }).collect();
         let bed = (0..nx * ny).map(|c| if vox[c * nz] == 0 { NO_BED } else { near(&kept, c, 2, 1).map_or(NO_BED, |k| k as u16) }).collect();
-        let info = format!("{{\"version\":1,\"nx\":{nx},\"ny\":{ny},\"nz\":{nz},\"cell\":{},\"dz\":{},\"reach\":{},\"from\":{},\"to\":{},\"area\":[{:.2},{:.2},{:.2},{:.2}],\"lines\":{},\"pings\":{},\"crossed_pct\":{:.0},\"bed_agreement_cm\":{agree},\"log\":[{lo:.4},{hi:.4}],\"crossings\":{},\"note\":\"{}\"}}",
-            s.cell, s.dz, s.reach, s.from, s.to, s.area[0], s.area[1], s.area[2], s.area[3], self.lines, self.pings, 100.0 * surveyed as f64 / (nx * ny) as f64, gaps.len(), note.replace(['"', '\\'], ""));
+        let info = format!("{{\"version\":1,\"nx\":{nx},\"ny\":{ny},\"nz\":{nz},\"cell\":{},\"dz\":{},\"reach\":{},\"pick\":{},\"from\":{},\"to\":{},\"area\":[{:.2},{:.2},{:.2},{:.2}],\"lines\":{},\"pings\":{},\"crossed_pct\":{:.0},\"bed_agreement_cm\":{agree},\"log\":[{lo:.4},{hi:.4}],\"crossings\":{},\"note\":\"{}\"}}",
+            s.cell, s.dz, s.reach, s.pick, s.from, s.to, s.area[0], s.area[1], s.area[2], s.area[3], self.lines, self.pings, 100.0 * surveyed as f64 / (nx * ny) as f64, gaps.len(), note.replace(['"', '\\'], ""));
         Ok(Volume { spec: s, nx, ny, nz, vox, bed, info, log: [lo, hi] })
     }
 }
@@ -202,7 +208,7 @@ impl Volume {
         let d = &b[8 + n..];
         if d.len() != size || columns == 0 { return Err(bad()); }
         Ok(Volume { nx, ny, nz, bed: d[..columns * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect(), vox: d[columns * 2..].to_vec(),
-            spec: Spec { cell: get("cell")?, dz: get("dz")?, reach: get("reach")?, from: get("from")?, to: get("to")?, area: area.try_into().map_err(|_| bad())? }, info, log: log.try_into().unwrap_or([3.0, 9.0]) })
+            spec: Spec { cell: get("cell")?, dz: get("dz")?, reach: get("reach")?, from: get("from")?, to: get("to")?, area: area.try_into().map_err(|_| bad())?, pick: get("pick").unwrap_or(PICK) }, info, log: log.try_into().unwrap_or([3.0, 9.0]) })
     }
 
     /// The volume with everything outside the cut set to 0, except the thin weak rim that lets
@@ -428,7 +434,7 @@ pub fn tracks(p: &[[f64; 4]]) -> Vec<Vec<[f64; 2]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn spec() -> Spec { Spec { cell: 0.1, dz: 0.02, reach: 0.3, from: 1.0, to: 3.0, area: [0.0, 0.0, 4.0, 3.0] } }
+    fn spec() -> Spec { Spec { cell: 0.1, dz: 0.02, reach: 0.3, from: 1.0, to: 3.0, area: [0.0, 0.0, 4.0, 3.0], pick: PICK } }
     /// Bed at 1.5 m; a buried 1 m cube centred on (2, 1.5) at 2.0 to 2.5 m; one lone speck.
     fn scene() -> Volume {
         let mut b = Builder::new(spec()).unwrap();
@@ -479,6 +485,23 @@ mod tests {
         let p = v.points(Cut { speck: 50, ..C });
         let (lo, hi) = p.chunks(5).fold(([f32::MAX; 3], [f32::MIN; 3]), |(a, b), q| (std::array::from_fn(|k| a[k].min(q[k])), std::array::from_fn(|k| b[k].max(q[k]))));
         for (k, want) in [(0, 1.0), (1, 0.48), (2, 1.0)] { assert!((hi[k] - lo[k] - want).abs() < 0.25, "axis {k}: {}", hi[k] - lo[k]); }
+    }
+
+    #[test]
+    fn the_bed_threshold_can_be_moved() {
+        // A faint layer at 1.2 m over a strong bed at 1.5 m.
+        let bed = |pick: f64| {
+            let mut b = Builder::new(Spec { pick, ..spec() }).unwrap();
+            let p: Vec<[f64; 4]> = (0..=40).flat_map(|i| (0..=30).flat_map(move |j| (0..100).map(move |k| {
+                let z = 1.01 + k as f64 * 0.02;
+                [i as f64 * 0.1, j as f64 * 0.1, -z, if (1.5..1.56).contains(&z) { 9000.0 } else if (1.2..1.26).contains(&z) { 2700.0 } else { 20.0 }]
+            }))).collect();
+            b.add_points(&p, 1.0);
+            let v = b.finish("test").unwrap();
+            assert_eq!(Volume::load(&v.save()).unwrap().spec.pick, pick);
+            v.bed[15 * v.nx + 20] as f64 * 0.02 + 1.0
+        };
+        assert!((bed(0.4) - 1.5).abs() < 0.03 && (bed(0.2) - 1.2).abs() < 0.03);
     }
 
     #[test]

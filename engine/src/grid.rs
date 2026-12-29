@@ -1,10 +1,10 @@
 //! The `grid` command: many files at once, straight to a volume.
 use crate::find;
-use sbp_raw::{filter::Filters, raw, volume::{Builder, Spec, NO_BED}};
+use sbp_raw::{filter::Filters, raw, volume::{Builder, Spec, NO_BED, PICK}};
 use std::{fs, io::Write, sync::mpsc, thread};
 
 pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: 0.5, to: 6.0, area: [0.0; 4] };
+    let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: 0.5, to: 6.0, area: [0.0; 4], pick: PICK };
     let (mut flt, mut hf, mut out, mut bx, mut input) = (Filters::default(), false, String::new(), false, vec![]);
     let mut i = a.iter();
     while let Some(k) = i.next() {

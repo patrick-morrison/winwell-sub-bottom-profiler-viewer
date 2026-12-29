@@ -3,6 +3,7 @@ import { drawSection, reference, relief, heights, ruler, strength, nice, metres 
 import { makeSite, onBlack } from './site3d.js';
 import { palettes, colour } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
+import { methods } from './methods.js';
 
 const $ = id => document.getElementById(id), val = id => +$(id).value, all = q => [...document.querySelectorAll(q)];
 
@@ -36,14 +37,23 @@ let map = null, fit = null, crossMap = null, spans = [];
 let sea = false, seaMap = null, lift = 0;
 let volume = null, site = null, wantBuild = false, stock = null, everything = false, example = '', saved = null, listed = null;
 const siteName = () => $('site').value.trim() || 'Site';
-const filters = () => [$('f-band').checked ? 5 : 0, $('f-band').checked ? 15 : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
-const filterKey = () => JSON.stringify([filters(), val('hf')]);
+/** Import settings. 0 leaves it to the file. */
+const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0 }, LIMITS = { sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
+let tuned = { ...START };
+async function tune(t) {
+  tuned = { ...START }; for (const [k, [a, b]] of Object.entries(LIMITS)) { const v = +t?.[k]; if (v >= a && v <= b) tuned[k] = v; } if (tuned.high <= tuned.low) { tuned.low = START.low; tuned.high = START.high; }
+  $('f-bandname').textContent = `Keep ${tuned.low}–${tuned.high} kHz`; await Promise.all([ask, ...pool.map(w => w.ask)].map(a => a('tune', { sound: tuned.sound })));
+}
+// The high channel's own signal lies outside this band, so only the low channel is cut to it.
+const band = () => $('f-band').checked && !val('hf');
+const filters = () => [band() ? tuned.low : 0, band() ? tuned.high : 0, $('f-ring').checked ? 401 : 0, $('f-spike').checked ? 4 : 0, val('f-stack'), val('f-noise'), 0, val('f-agc')];
+const filterKey = () => JSON.stringify([filters(), val('hf'), tuned.sound, tuned.unit, tuned.cell]);
 const view = () => document.body.dataset.view;
 
 function show(v) {
   document.body.dataset.view = v;
   for (const b of all('nav button')) b.setAttribute('aria-pressed', b.dataset.go === v);
-  if (v === 'lines') { map?.resize(); paint(); }
+  if (v === 'lines') { map?.resize(); paint(); } tellHow();
 }
 const go = attempt(async v => { if (v === 'site') { show('site'); await ensureVolume(); showFence(); } else show(lines.length ? 'lines' : 'start'); });
 for (const b of all('nav button')) b.onclick = () => go(b.dataset.go);
@@ -89,9 +99,13 @@ for (const id of ['seafile', 'seafile3']) $(id).onchange = attempt(async e => { 
 function makeLine(id, name, file, m) {
   const a = m.fixes[0], b = m.fixes.at(-1); let run = 0;
   const path = m.fixes.map((f, k) => { if (k) run += Math.hypot(f[3] - m.fixes[k - 1][3], f[4] - m.fixes[k - 1][4]); return [run, f[3], f[4]]; });
-  return { id, file, name, run: m.time.replaceAll(':', '') || name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
+  const head = name.match(/_(T\d+)\.\w+$/)?.[1]; // one of several transducers side by side
+  // Corrected eastings and northings are better than the longitude and latitude stored beside them.
+  if (m.corrected && a) { const to = utm(Math.floor((a[1] + 180) / 6) + 1, a[2] < 0); m.fixes = m.fixes.map(f => [f[0], ...to(f[3], f[4]), f[3], f[4]]); }
+  return { id, file, name, zero: 4, start: 0, run: m.time ? [m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 };
 }
 async function addRaw(raw) {
+  if (!lines.length || isCut()) await tune(saved?.import);
   if (isCut()) { lines.length = 0; now = home = null; document.body.classList.remove('cuts'); }
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
   await Promise.all(pool.map(async w => {
@@ -104,7 +118,7 @@ async function addRaw(raw) {
     }
   }));
   if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
-  if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
+  if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
   openLines(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
   await drawMap(); await gridSea(); if (saved) await applyWorkspace(); wantBuild = true; pump();
 }
@@ -145,6 +159,7 @@ function step(by) { if (now) pick(lines[Math.max(0, Math.min(lines.length - 1, l
 const isCut = () => !!lines[0]?.cut, sectioned = () => !!volume && (volume.source === 'lines' || isCut());
 const called = l => l.cut && !l.track ? l.run : `run ${l.run}`;
 let local = false, toLL = null, volumeFiles = [];
+const deepest = l => (l.samples - l.zero) * l.dz;
 const georef = (e, n) => [0, ...toLL(e, n), e, n];
 const corners = () => { const [w, s, e, n] = volume.info.area; return [[w, s], [e, s], [w, n], [e, n]].map(q => georef(...q)); };
 /** The files do not say which UTM zone they are in. Coordinates too small for UTM are drawn without a photo. */
@@ -158,11 +173,11 @@ try { const z = localStorage.getItem('zone'); if (z) $('zone').value = z; } catc
 $('zone').onchange = attempt(async () => { try { localStorage.setItem('zone', $('zone').value); } catch { /* storage is off */ } spans = []; paintRules(); rezone(); await drawMap(); await gridSea(); slice(); });
 function makeCut(name, path, drawn) {
   const i = volume.info, length = path.reduce((a, p, k) => a + (k && Math.hypot(p[0] - path[k - 1][0], p[1] - path[k - 1][1])), 0), id = Math.max(0, ...lines.map(l => l.id)) + 1;
-  return { ...makeLine(id, name, null, { fixes: path.map(p => georef(...p)), time: '', length, pings: Math.max(50, Math.ceil(length / i.cell * 2)), samples: Math.ceil(i.to / i.dz), dz: i.dz }), on: true, cut: { path }, drawn };
+  return { ...makeLine(id, name, null, { fixes: path.map(p => georef(...p)), time: '', length, pings: Math.max(50, Math.ceil(length / i.cell * 2)), samples: Math.ceil(i.to / i.dz), dz: i.dz, zero: 0 }), on: true, cut: { path }, drawn };
 }
 /** Some exports hold the survey lines themselves, so those are the sections. Named by time where the file name gives one. */
 function trackLines(t) {
-  const name = q => { const n = stem(volumeFiles[q.file] || `Line ${q.file + 1}`), m = n.match(/\d{8}_(\d{6})/); return m ? m[1] : n; }, seen = {};
+  const name = q => { const n = stem(volumeFiles[q.file]?.name || `Line ${q.file + 1}`), m = n.match(/\d{8}_(\d{6})/); return m ? m[1] : n; }, seen = {};
   return t.map(q => { const n = name(q), k = seen[n] = (seen[n] || 0) + 1; return { name: k > 1 ? `${n} part ${k}` : n, path: q.path }; }).sort((a, b) => a.name.localeCompare(b.name));
 }
 /** Replaces the sections with a new set for the volume just opened. */
@@ -197,7 +212,7 @@ function pump() {
     if (!best) { if (wantBuild && !pool.some(q => q.busy)) { wantBuild = false; ensureVolume(); } return; }
     const l = best, cols = Math.min(1200, l.pings), i = l.cut && volume.info; l.asked = key; w.busy = true;
     (i ? ask('cut', { ...l.cut, width: cols }) : w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols }))
-      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols, rows: i ? i.nz : l.samples, dz: l.dz, skip: i ? -i.from / i.dz : 4, gaps: !!i, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
+      .then(b => { if (l.asked !== key) return; l.image = { key, img: new Uint8Array(b), cols, rows: i ? i.nz : l.samples, dz: l.dz, skip: i ? -i.from / i.dz : l.zero, gaps: !!i, a: 0, b: l.length }; if (l === now) { $('secbox').classList.remove('waiting'); if (!home) firstDepth(l.image); paint(); showFence(); } })
       .catch(e => { if (l === now) say(e.message, true); }).finally(() => { w.busy = false; pump(); });
   }
 }
@@ -207,19 +222,19 @@ const detail = latest(async () => {
   const m = (c.b - c.a) * 0.25, a = Math.max(0, c.a - m), b = Math.min(l.length, c.b + m); if (l.close?.key === key && l.close.a <= c.a && l.close.b >= c.b && l.close.b - l.close.a < 2.5 * (c.b - c.a)) return;
   const cols = Math.min(1600, Math.max(50, Math.round(l.pings * (b - a) / l.length))), w = pool.find(q => !q.busy) || pool[0];
   const img = new Uint8Array(await w.ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols, a: a / l.length, b: b / l.length }));
-  if (key === filterKey()) { l.close = { key, img, cols, rows: l.samples, dz: l.dz, skip: 4, a, b }; if (l === now) paint(); }
+  if (key === filterKey()) { l.close = { key, img, cols, rows: l.samples, dz: l.dz, skip: l.zero, a, b }; if (l === now) paint(); }
 });
 /** Opening depth range: around the sharpest jump from quiet to loud below 0.5 m. */
 function firstDepth(s) {
-  const d = [], a = Math.ceil(0.5 / s.dz) + 4, w = Math.round(0.3 / s.dz);
+  const d = [], w = Math.round(0.3 / s.dz), a = Math.max(w, Math.ceil(0.5 / s.dz + s.skip));
   for (let x = 0; x < s.cols; x += 8) {
     let best = 0, at = 0, sum = 0; const v = y => strength[s.img[Math.max(0, y) * s.cols + x]];
     for (let y = a - w; y < a; y++) sum += v(y);
     for (let y = a; y < s.rows; y++) { const e = v(y), r = e / (sum / w + 30) * Math.sqrt(e); if (r > best) { best = r; at = y; } sum += e - v(y - w); }
-    d.push((at - 4) * s.dz);
+    d.push((at - s.skip) * s.dz);
   }
   d.sort((p, q) => p - q); const q = p => d[Math.floor((d.length - 1) * p)];
-  home = [Math.max(0.5, Math.floor((q(0.1) - 0.7) * 2) / 2), Math.min(Math.floor(s.rows * s.dz), Math.ceil((q(0.9) + 2) * 2) / 2)]; setDepth();
+  home = [Math.max(0.5, Math.floor((q(0.1) - 0.7) * 2) / 2), Math.min(Math.floor((s.rows - s.skip) * s.dz), Math.ceil((q(0.9) + 2) * 2) / 2)]; setDepth();
 }
 const range = () => now.crop || { a: 0, b: now.length, from: home[0], to: home[1] };
 function setDepth() { if (!now || !home) return; const r = range(); $('from').value = +r.from.toFixed(2); $('to').value = +r.to.toFixed(2); }
@@ -231,6 +246,7 @@ function options(l, scale, bare) {
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
+  tellHow();
   const c = $('sec'), k = devicePixelRatio; if (!now?.image || !home || !c.clientWidth || view() !== 'lines') return;
   const w = Math.round(c.clientWidth * k), h = Math.round(c.clientHeight * k); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
   const o = options(now, k); frame = drawSection(c, sharp(now, o), o); frame.k = k;
@@ -245,7 +261,7 @@ const DEFAULTS = { 'f-band': true, 'f-ring': false, 'f-spike': true, 'f-stack': 
 $('f-reset').onclick = () => { for (const [k, v] of Object.entries(DEFAULTS)) { typeof v === 'boolean' ? $(k).checked = v : $(k).value = v; $(k).dispatchEvent(new Event('input')); } };
 for (const e of $('filters').querySelectorAll('input,select')) {
   const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = e.id === 'f-stack' ? e.value : e.id === 'floor' ? `${Math.round(e.value * 100)}%` : +e.value ? (e.id === 'f-agc' ? `${e.value} m` : `${e.value}×`) : 'off'; };
-  tell(); e.addEventListener('input', () => { tell(); if (/^f-|^hf$/.test(e.id)) { pump(); detail(); } });
+  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') $('f-band').disabled = !!val('hf'); if (/^f-|^hf$/.test(e.id)) { pump(); detail(); } });
 }
 addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
 
@@ -290,7 +306,7 @@ $('sec').onpointerup = e => {
 $('sec').onpointercancel = () => { from = draft = null; $('box').style.display = 'none'; paint(); };
 $('sec').onpointerleave = () => { $('tip').style.display = 'none'; showSpot(null); };
 $('sec').addEventListener('wheel', e => {
-  const p = under(e); if (!p) return; e.preventDefault(); const r = { ...range() }, deep = now.samples * now.dz, fitIn = (a, b, lo, hi) => { const w = Math.min(b - a, hi - lo); a = Math.max(lo, Math.min(hi - w, a)); return [a, a + w]; };
+  const p = under(e); if (!p) return; e.preventDefault(); const r = { ...range() }, deep = deepest(now), fitIn = (a, b, lo, hi) => { const w = Math.min(b - a, hi - lo); a = Math.max(lo, Math.min(hi - w, a)); return [a, a + w]; };
   if (e.ctrlKey || e.metaKey) { const k = Math.exp(Math.max(-40, Math.min(40, e.deltaY)) * 0.01), z = (v, lo, hi) => [v - (v - lo) * k, v + (hi - v) * k]; if ((r.b - r.a) * k < 0.5 && k < 1) return; [r.a, r.b] = z(p.m, r.a, r.b); [r.from, r.to] = z(p.d, r.from, r.to); }
   else { if (!now.crop) return; const x = e.deltaX / frame.w * frame.k * (r.b - r.a), y = e.deltaY / frame.h * frame.k * (r.to - r.from); r.a += x; r.b += x; r.from += y; r.to += y; }
   [r.a, r.b] = fitIn(r.a, r.b, 0, now.length); [r.from, r.to] = fitIn(r.from, r.to, 0, deep);
@@ -338,7 +354,7 @@ const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
 let keepLevel = null;
 $('savework').onclick = () => {
   if (!now) return;
-  const w = { workspace: 1, site: siteName(), example, depths: home, current: stem(now.name), settings: Object.fromEntries(KEPT.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])), map: spans,
+  const w = { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: Object.fromEntries(KEPT.map(k => [k, $(k).type === 'checkbox' ? $(k).checked : $(k).value])), map: spans,
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, labels: l.labels, measures: l.measures.map(q => ({ a: spotOf(q.a), b: spotOf(q.b) })) }])) };
   download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Drop it back in to pick up where you left off.');
@@ -347,6 +363,7 @@ function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* 
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite), point = p => p && ok(p.m, p.d); saved = null; let hit = 0;
+  { const t = { ...START, ...w.import }; if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (isCut()) {
     if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
     for (const q of w.drawn || []) if (q.path?.length > 1 && ok(...q.path.flat()) && !lines.some(l => l.name === q.name)) lines.push(makeCut(String(q.name), q.path, true));
@@ -473,7 +490,7 @@ function profile(l) {
   // First return in each column, against the usual strength of the bed.
   const a = Math.max(0, Math.round(home[0] / s.dz + s.skip)), b = Math.min(s.rows, Math.round(home[1] / s.dz + s.skip)), cols = out.map(q => Math.min(s.cols - 1, Math.floor(q[0] / l.length * s.cols))), v = (y, c) => strength[s.img[y * s.cols + c]];
   const peaks = cols.map(c => { let m = 0; for (let y = a; y < b; y++) m = Math.max(m, v(y, c)); return m; }), usual = mid([...peaks]);
-  const gap = mid(out.map((q, i) => { const lim = 0.4 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - s.skip) * s.dz - q[1]; return NaN; }));
+  const gap = mid(out.map((q, i) => { const lim = tuned.pick / 100 * Math.min(usual, peaks[i]); for (let y = a; y < b; y++) if (v(y, cols[i]) >= lim) return (y - s.skip) * s.dz - q[1]; return NaN; }));
   return l.under.p = Number.isFinite(gap) ? out.map(q => [q[0], q[1] + gap]) : null;
 }
 $('m-palette').oninput = attempt(async () => { const p = $('m-palette').value; if (volume?.sea) site.seaPaint(p, relief(volume.sea, p)); if (seaMap) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, p), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); } cutSoon(); });
@@ -505,7 +522,7 @@ function area(kind) {
 function volumePlan(on = lines.filter(l => l.on)) {
   // Larger voxels where the area would otherwise need too much memory.
   const a = area($('b-area').value), size = c => (a[2] - a[0]) / c * (a[3] - a[1]) / c * (home[1] - home[0]) / 0.02, cell = [0.05, 0.1, 0.2, 0.5, 1, 2, 5].find(c => c >= val('b-cell') && size(c) < 4e7) || 10;
-  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
+  const spec = [cell, 0.02, Math.max(cell, val('b-reach')), home[0], home[1], ...a, tuned.pick / 100], key = JSON.stringify([on.map(l => l.id), spec, filterKey()]);
   return { a, spec, key };
 }
 const volumeKey = () => volumePlan().key;
@@ -531,15 +548,16 @@ const openVolume = attempt(async (files, name) => {
   const alone = !lines.length || isCut(), was = view(), title = $('site').value;
   if (alone) { show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
   try {
-    volumeFiles = files.map(f => f.name); await setVolume(await (/\.sbpv$/i.test(files[0].name) ? ask('load', { file: files[0] }) : ask('ascii', { files })), name, 'file');
+    volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file');
     document.querySelector('[data-go=site]').disabled = false; if (!alone) return say('');
     if (!lines.length) { show('site'); return say(''); }
     openLines(lines[0].middle); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); if (saved) await applyWorkspace();
   } catch (e) { show(was); $('site').value = title; throw e; } finally { busy(); $('secbox').classList.toggle('waiting', !!now && !now.image); }
 });
-async function setVolume(info, name, source, key) {
-  site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key }; const own = source === 'lines';
-  volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) cutUp(); site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
+const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => ask('ascii', { files: volumeFiles, unit: tuned.unit, cell: tuned.cell, pick: tuned.pick / 100 });
+async function setVolume(info, name, source, key, again) {
+  site ||= makeSite($('gl'), $('site3d')); const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
+  volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('rebuild').hidden = !own; $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   // Send the graphics card about a million of the strongest points; it does the cutting from there.
   const h = new Uint32Array(await ask('histogram', { top: -99, bottom: 99 })); let low = 255, n = 0; while (low > 1 && n + h[low] < 1.2e6) n += h[low--]; low++;
@@ -557,7 +575,7 @@ function cut() {
   site.show({ points: $('s-points').checked, surface: $('s-surface').checked, bed: $('s-bed').checked, sea: $('s-sea').checked && !$('s-seabox').hidden, fence: $('s-fence').checked });
   site.style({ level: (l.level - 1) / 254 - 1e-4, top: l.top - 1e-3, bottom: l.bottom + 1e-3, speck: n, stretch: val('v-stretch'), size: val('v-size'), opacity: val('v-opacity'), palette: $('v-palette').value, by: $('v-colour').value });
   site.seaStyle({ shape: $('m-shape').value, opacity: val('m-opacity'), nudge: val('m-nudge') });
-  tell(l, n); refine();
+  tell(l, n); refine(); tellHow();
 }
 /** Slower part: which bodies are specks, and the surfaces. */
 let refined = '';
@@ -591,6 +609,74 @@ $('v-top-view').onclick = () => site?.view('top', true); $('v-side-view').onclic
 $('v-image').onclick = () => download(site.image(), `${slug(volume.name)}_3d.png`);
 $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob([await ask('save')])), `${slug(volume.name)}.sbpv`));
 
+// ---- methods ------------------------------------------------------------
+/** What is on show: raw lines, an ASCII export or a saved volume. */
+const kind = () => volume?.source === 'file' && (!lines.length || isCut() || view() === 'site') ? (isSaved() ? 'saved' : 'ascii') : 'raw';
+const inUse = () => ({ ...tuned, vox: val('b-cell'), reach: val('b-reach') });
+const choices = id => [...$(id).options].map(o => [+o.value, o.textContent]);
+let wish = {}, shownHow = '';
+function facts() {
+  const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
+  return {
+    kind: k, info: i, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
+    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7] },
+    colour: `Full colour is the 97th percentile of strength${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}. Below ${Math.round(val('floor') * 100)}% of that is hidden.`,
+    area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: val('b-cell'), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm, voxels: choices('b-cell'), reaches: choices('b-reach'),
+    unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), speck: val('v-speck') && 2 ** val('v-speck'),
+    sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
+  };
+}
+const tellHow = frameOnce(() => {
+  if (view() === 'start') return openHow(false); if ($('how').hidden) return;
+  const steps = methods(facts()), k = JSON.stringify([steps, inUse()]); if (k !== shownHow) { shownHow = k; $('how').querySelector('ol').replaceChildren(...steps.map(howStep)); } wishes();
+});
+function howStep(s) {
+  const li = document.createElement('li'), b = document.createElement('b'), p = document.createElement('p'); b.textContent = s.title; p.textContent = s.text; li.append(b, p);
+  if (s.fields.length) { const d = document.createElement('div'); d.append(...s.fields.map(howField)); li.append(d); } return li;
+}
+function howField(f) {
+  const l = document.createElement('label'), v = wish[f.key] ?? inUse()[f.key], e = document.createElement(f.options ? 'select' : 'input'); e.name = f.key;
+  if (f.options) { const o = f.options.some(q => q[0] === v) ? f.options : [[v, metres(v)], ...f.options]; e.append(...o.map(([q, t]) => new Option(t, q))); e.value = v; }
+  else { Object.assign(e, { type: 'number', min: f.min, max: f.max, step: f.step, placeholder: f.placeholder ?? '' }); e.value = v || ''; }
+  e.oninput = () => { wish[f.key] = +e.value; wishes(); }; l.append(`${f.label} `, e); if (f.unit) l.append(` ${f.unit}`); return l;
+}
+/** Which of the panel's values differ from those in use, and from the usual ones. */
+function wishes() {
+  const f = $('how').querySelector('form'), shown = [...f.querySelectorAll('ol [name]')], use = inUse(), low = f.elements.low, high = f.elements.high; for (const k in wish) if (wish[k] === use[k]) delete wish[k];
+  high?.setCustomValidity(+high.value > +low.value ? '' : 'This needs to be the higher number');
+  $('how-again').hidden = !shown.length; f.querySelector('[type=submit]').disabled = !Object.keys(wish).length || importing; $('how-reset').disabled = shown.every(e => +e.value === USUAL[e.name]) || importing;
+}
+const USUAL = { ...START, vox: 0.1, reach: 0.6 };
+function openHow(on) {
+  if (on === !$('how').hidden) return; $('how').hidden = !on; $('how-open').setAttribute('aria-expanded', on); $('how').style.top = `${document.querySelector('header').offsetHeight}px`; document.body.classList.toggle('how', on); shownHow = ''; if (on) tellHow(); else wish = {};
+}
+$('how-open').onclick = () => openHow($('how').hidden); $('how-close').onclick = () => { openHow(false); $('how-open').focus(); };
+$('how').onkeydown = e => { if (e.key === 'Escape') { e.stopPropagation(); openHow(false); $('how-open').focus(); } };
+$('how-reset').onclick = () => { for (const e of $('how').querySelectorAll('ol [name]')) { wish[e.name] = USUAL[e.name]; e.value = e.tagName === 'SELECT' ? USUAL[e.name] : USUAL[e.name] || ''; } wishes(); };
+$('how').querySelector('form').onsubmit = attempt(async e => { e.preventDefault(); const { vox, reach, ...t } = { ...inUse(), ...wish }; await importAgain(t, vox, reach); wish = {}; shownHow = ''; tellHow(); });
+let importing = false;
+/** Reads the same files again with other settings. Labels, measurements and zooms stay with the echoes they were put on. */
+async function importAgain(t, vox, reach) {
+  const k = kind(), was = tuned, key = filterKey(), tidy = v => Math.abs(v - Math.round(v * 100) / 100) < 1e-5 ? Math.round(v * 100) / 100 : v; if (k === 'saved') return;
+  const move = (l, f) => { for (const p of [...l.labels, ...l.measures.flatMap(q => [q.a, q.b])]) p.d = f(p.d); if (l.crop) { l.crop.from = tidy(f(l.crop.from)); l.crop.to = tidy(f(l.crop.to)); } if (l === now && home) home = home.map(d => tidy(f(d))); };
+  importing = true; wishes(); say('Importing again');
+  try {
+    await tune(t);
+    if (k === 'ascii') {
+      if (view() === 'site') busy('Importing again'); const unit = volume.info.unit || 1; let info; try { info = await readAscii(); } catch (e) { await tune(was); throw e; }
+      if (isCut()) for (const l of lines) move(l, d => d * info.unit / unit);
+      await setVolume(info, volume.name, 'file', undefined, true);
+    } else {
+      if (vox) $('b-cell').value = vox; if (reach) $('b-reach').value = reach;
+      for (const l of lines) { // echo times stay, so depths stretch about the start; a corrected height is already in metres
+        const { dz, zero } = l, first = l.start * 2 * l.rate / l.sound; l.dz = (tuned.sound || l.sound) / l.rate / 2; if (l.corrected) l.zero = (zero + first) * dz / l.dz - first; move(l, d => (d / dz + zero - l.zero) * l.dz);
+      }
+    }
+    for (const l of lines) { l.under = l.refKey = null; if (filterKey() !== key) l.image = l.asked = l.close = null; }
+    say(''); if (lines.length) { listLines(); pick(now); slice(); } if (k === 'raw') { if (view() === 'site') ensureVolume(); else { wantBuild = true; pump(); } }
+  } finally { importing = false; busy(); }
+}
+
 // ---- keys ---------------------------------------------------------------
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
@@ -614,7 +700,7 @@ const there = p => ({ url: new URL(`examples/${p}`, location.href).href });
 /** Opens straight away from small files. Each line's own data arrives when it is needed. */
 const openExample = attempt(async x => {
   say(`Opening ${x.name}`); const r = await fetch(there(x.lines).url + stamp); if (!r.ok) throw new Error('Could not download the example');
-  const list = await r.json(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
+  const list = await r.json(); await tune(); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; $('source').hidden = false;
   lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name;
   openLines(x.start); say(''); const key = volumeKey(); stock = { key, file: there(x.volume), area: x.area, view: x.view };
   if (!saved) { setAll(x.settings); keepLevel = x.settings['v-level']; }

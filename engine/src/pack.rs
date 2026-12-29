@@ -184,7 +184,7 @@ fn header<C: Coder>(c: &mut C, t: &mut Models, h: &mut [u8], last: &[u8]) {
 
 /// Packs a `.raw` file. Returns the packed file.
 pub fn pack(b: &[u8], both: bool) -> Result<Vec<u8>, Error> {
-    let f = crate::raw::parse("file", b)?;
+    let f = crate::raw::parse_as_stored("file", b)?;
     if f.trailing_bytes != 0 { return Err(Error("the file ends part way through a ping".into())); }
     let (ns, np) = (f.samples, f.pings.len());
     let channels = 1 + both as usize;

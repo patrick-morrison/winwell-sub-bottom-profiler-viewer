@@ -1,8 +1,11 @@
 //! Reader for Innomar `.raw` files (signature `SES\x0e`).
 //!
-//! Layout, worked out from the 2025 Swan River files. Little-endian throughout.
+//! Layout, worked out from the 2025 Swan River files and a set from a second system.
+//! Little-endian throughout.
 //!   file header   128 bytes
 //!   then per ping 320-byte header, `ns` i16 low-frequency samples, `ns` i16 high-frequency samples
+//! The second set came from a four-transducer system with corrected positions. It holds the text fields
+//! in another order, decimal degrees, a height for every ping, and no recorder clock.
 //! Fields marked (?) are inferred and not confirmed by the maker.
 
 use std::{fmt, fs, path::Path};
@@ -50,11 +53,38 @@ pub struct RawFile {
     pub hf_hz: u32,
     pub pings: Vec<Ping>,
     pub trailing_bytes: usize,
+    /// Metres below the transducer where recording starts.
+    pub start: f64,
+    /// Which sample lies at zero depth. Negative when recording starts deeper than that.
+    pub zero: f64,
+    /// Positions and heights were corrected for every ping, so depths are from the height datum.
+    pub corrected: bool,
 }
 
 impl RawFile {
     /// Depth covered by one sample, metres (two-way time).
     pub fn dz(&self) -> f64 { self.sound_speed / self.sample_rate / 2.0 }
+    /// Sets the zero of the depths, using another sound speed if one is given. Where the file has a
+    /// corrected height for every ping, samples also move up or down to take out the boat's motion.
+    /// Checked against ISE's own export of the same lines, which it matches to within 1 cm.
+    fn level(&mut self, sound: f64) {
+        let first = self.start / self.dz();
+        if sound > 0.0 { self.sound_speed = sound; }
+        self.zero = if self.corrected { 0.0 } else { START_SAMPLE } - first;
+        if !self.corrected { return; }
+        let mut h: Vec<f64> = self.pings.iter().map(|p| p.height).filter(|h| h.is_finite()).collect();
+        h.sort_by(f64::total_cmp);
+        let (Some(usual), dz) = (h.get(h.len() / 2).copied(), self.dz()) else { return };
+        self.zero += usual / dz;
+        for p in &mut self.pings {
+            let by = ((usual - p.height) / dz).round();
+            if !by.is_finite() { continue; }
+            for s in [&mut p.lf, &mut p.hf] {
+                let (n, k) = (s.len(), (by.abs() as usize).min(s.len()));
+                if by > 0.0 { s.copy_within(..n - k, k); s[..k].fill(0); } else { s.copy_within(k.., 0); s[n - k..].fill(0); }
+            }
+        }
+    }
 }
 
 fn u16_at(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
@@ -73,9 +103,13 @@ pub fn read(path: &Path) -> Result<RawFile, Error> {
     parse(&name, &b)
 }
 
-pub fn parse(name: &str, b: &[u8]) -> Result<RawFile, Error> {
+pub fn parse(name: &str, b: &[u8]) -> Result<RawFile, Error> { parse_at(name, b, 0.0) }
+/// The same, with a sound speed to use in place of the file's own. 0 keeps the file's.
+pub fn parse_at(name: &str, b: &[u8], sound: f64) -> Result<RawFile, Error> { let mut f = parse_as_stored(name, b)?; f.level(sound); Ok(f) }
+/// Samples exactly as they are in the file.
+pub fn parse_as_stored(name: &str, b: &[u8]) -> Result<RawFile, Error> {
     let bad = |m: &str| Error(format!("{name}: {m}"));
-    if crate::pack::is_packed(b) { return parse(name, &crate::pack::unpack(b).map_err(|e| bad(&e.0))?); }
+    if crate::pack::is_packed(b) { return parse_as_stored(name, &crate::pack::unpack(b).map_err(|e| bad(&e.0))?); }
     if b.len() < FILE_HEADER + PING_HEADER { return Err(bad("too short to hold a ping")); }
     if &b[..3] != b"SES" { return Err(bad("not an SES raw file")); }
     let h = &b[FILE_HEADER..];
@@ -86,23 +120,31 @@ pub fn parse(name: &str, b: &[u8]) -> Result<RawFile, Error> {
         name: name.into(), samples: ns,
         sample_rate: u32_at(h, 256) as f64, sound_speed: u16_at(h, 238) as f64,
         lf_hz: u32_at(h, 203), hf_hz: u32_at(h, 218),
-        trailing_bytes: (b.len() - FILE_HEADER) % rec, ..Default::default()
+        trailing_bytes: (b.len() - FILE_HEADER) % rec, start: u32_at(h, 125) as f64,
+        // A heading here, with decimals, where the other layout has the single-digit fix quality.
+        corrected: text(h, 56, 11).contains('.'), ..Default::default()
     };
     if !(1000.0..1e7).contains(&f.sample_rate) || !(1300.0..1700.0).contains(&f.sound_speed) {
         return Err(bad("sample rate or sound speed out of range; the layout may differ"));
     }
+    if f.start > 1000.0 { return Err(bad("recording start out of range; the layout may differ")); }
+    let (fix, height, heading) = if f.corrected { (68, 80, 56) } else { (56, 68, 80) };
     for (i, r) in h.chunks_exact(rec).enumerate() {
         if u32_at(r, 268) as usize != ns { return Err(bad(&format!("sample count changes at ping {i}"))); }
         let s = &r[PING_HEADER..];
         let deg = |v: f64| (v / 100.0).trunc() + (v % 100.0) / 60.0;
-        let (lon, mut lat, northing) = (deg(num(r, 20, 12)), deg(num(r, 32, 12)), num(r, 104, 12));
-        let north = lat * 110_800.0;
-        if (northing - (1e7 - north)).abs() < (northing - north).abs() { lat = -lat; }
+        let (x, y, northing) = (num(r, 20, 12), num(r, 32, 12), num(r, 104, 12));
+        // Degrees and minutes run together, or decimal degrees, and south may have lost its sign.
+        // The one that agrees with the northing is right.
+        let off = |lat: f64| (northing - if lat < 0.0 { 1e7 + lat * 110_800.0 } else { lat * 110_800.0 }).abs();
+        let whole = off(y.abs()).min(off(-y.abs())) < off(deg(y.abs())).min(off(-deg(y.abs())));
+        let (lon, lat) = if whole { (x, y.abs()) } else { (deg(x), deg(y.abs())) };
+        let lat = if off(-lat) < off(lat) { -lat } else { lat };
         f.pings.push(Ping {
             lon, lat,
             date: text(r, 0, 11), time: text(r, 11, 9), utc: text(r, 44, 12),
-            fix: text(r, 56, 4).parse().unwrap_or(0),
-            height: num(r, 68, 12), heading: num(r, 80, 12),
+            fix: text(r, fix, 4).parse().unwrap_or(0),
+            height: num(r, height, 12), heading: num(r, heading, 12),
             easting: num(r, 92, 12), northing,
             number: u16_at(r, 253), clock_ms: u32_at(r, 280),
             lf: samples(&s[..2 * ns]), hf: samples(&s[2 * ns..]),
@@ -115,6 +157,7 @@ pub fn parse(name: &str, b: &[u8]) -> Result<RawFile, Error> {
 /// interpolated on the recorder clock between the pings where the fix changes.
 pub fn track(f: &RawFile) -> Vec<[f64; 3]> {
     let p = &f.pings;
+    if f.corrected { return p.iter().map(|q| [q.easting, q.northing, q.height]).collect(); }
     let mut k: Vec<usize> = vec![];
     for i in 0..p.len() {
         if p[i].easting.is_finite() && p[i].northing.is_finite() && k.last().map_or(true, |&j| p[j].utc != p[i].utc) { k.push(i); }
@@ -157,7 +200,6 @@ pub fn envelope(x: &[f32]) -> Vec<f32> {
 /// Four samples at the start of the record lie above the zero of ISE's ASCII exports.
 /// The same offset is kept so depths agree with them.
 pub const START_SAMPLE: f64 = 4.0;
-pub fn depth(sample: usize, dz: f64) -> f64 { (sample as f64 - START_SAMPLE) * dz }
 
 #[cfg(test)]
 mod tests {
@@ -208,6 +250,38 @@ mod tests {
         let f = parse("t", &b).unwrap();
         assert_eq!(f.pings.len(), 2);
         assert!(f.trailing_bytes > 0);
+    }
+
+    /// Like files from the second system: other field order, decimal degrees, heights, recording from 1 m.
+    #[test]
+    fn corrected_files_are_levelled() {
+        let (ns, bed) = (600usize, 300usize);
+        let mut b = vec![0u8; FILE_HEADER];
+        b[..4].copy_from_slice(b"SES\x0e");
+        for i in 0..5usize {
+            let up = [0i64, 10, -10, 0, 5][i]; // samples the boat is above its usual height
+            let mut h = vec![0u8; PING_HEADER];
+            let mut put = |o: usize, s: &[u8]| h[o..o + s.len()].copy_from_slice(s);
+            put(0, b"02.01.2020"); put(11, b"01:02:03"); put(44, b"010203.250"); put(56, b"143.000000"); put(68, b"4");
+            put(80, format!("{:.6}", -0.6 + up as f64 * 0.0078125).as_bytes());
+            put(20, b"116.00000000"); put(32, b"-30.50000000"); put(92, format!("400000.{i}0000").as_bytes()); put(104, b"6620600.0000");
+            put(125, &1u32.to_le_bytes()); put(203, &12_500u32.to_le_bytes()); put(218, &100_000u32.to_le_bytes());
+            put(238, &1500u16.to_le_bytes()); put(256, &96_000u32.to_le_bytes());
+            put(268, &(ns as u32).to_le_bytes()); put(272, &(ns as u32).to_le_bytes());
+            b.extend(h);
+            for _ in 0..2 { for k in 0..ns as i64 { b.extend((if k == bed as i64 + up { 9000i16 } else { 1 }).to_le_bytes()); } }
+        }
+        let f = parse("t", &b).unwrap();
+        assert!(f.corrected && f.pings[0].fix == 4 && f.pings[0].heading == 143.0);
+        assert!((f.pings[0].lon - 116.0).abs() < 1e-9 && (f.pings[0].lat + 30.5).abs() < 1e-9);
+        assert!(f.pings.iter().all(|p| p.lf[bed] == 9000), "the bed should be level");
+        // 1 m to the start of recording, 300 samples of 7.8125 mm, and the transducer 0.6 m below the datum.
+        assert!(((bed as f64 - f.zero) * f.dz() - (1.0 + 300.0 * 0.0078125 + 0.6)).abs() < 1e-6);
+        assert_eq!(track(&f)[3][0], 400000.3);
+        // A faster sound speed stretches the echo time but leaves the height alone.
+        let g = parse_at("t", &b, 1575.0).unwrap();
+        assert!(((bed as f64 - g.zero) * g.dz() - ((1.0 + 300.0 * 0.0078125) * 1.05 + 0.6)).abs() < 1e-6);
+        assert_eq!(parse_as_stored("t", &b).unwrap().pings[1].lf[bed + 10], 9000);
     }
 
     #[test]

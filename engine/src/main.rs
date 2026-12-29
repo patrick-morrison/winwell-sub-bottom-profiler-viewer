@@ -81,7 +81,7 @@ fn packing(to: bool, args: &[String]) -> Res<()> {
         let o = if to { pack::pack(&b, both) } else { pack::unpack(&b) }.map_err(|x| e(&x))?;
         if to {
             // Never write a file that does not come back the same.
-            let (a, q) = (raw::parse("", &b).map_err(|x| e(&x))?, raw::parse("", &o).map_err(|x| e(&x))?);
+            let (a, q) = (raw::parse_as_stored("", &b).map_err(|x| e(&x))?, raw::parse_as_stored("", &o).map_err(|x| e(&x))?);
             if a.pings.len() != q.pings.len() || a.pings.iter().zip(&q.pings).any(|(a, q)| a.lf != q.lf || (both && a.hf != q.hf)) { return Err(e(&"did not come back the same")); }
         }
         let to = dir.join(p.file_name().unwrap()).with_extension(if to { "sbpk" } else { "raw" });
@@ -133,7 +133,7 @@ fn ascii(input: &Path, out: &Path, opts: &[String]) -> Res<()> {
     writeln!(w, "X Y Z M")?;
     for (e, q) in flt.apply(&f, hf).iter().zip(&t) {
         for (i, v) in e.iter().enumerate() {
-            writeln!(w, "{:.2} {:.2} {:.3} {:.0}", q[0], q[1], -(raw::depth(i, dz)), v)?;
+            writeln!(w, "{:.2} {:.2} {:.3} {:.0}", q[0], q[1], -((i as f64 - f.zero) * dz), v)?;
         }
     }
     Ok(())
