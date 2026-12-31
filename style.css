@@ -85,8 +85,13 @@ nav { background:#343a40; border-radius:8px; padding:3px; gap:3px; } nav button,
 header>div:first-child { container-type:inline-size; } header strong span+span { display:none; }
 @container (max-width:275px) { header strong span:first-child { display:none; } header strong span+span { display:inline; } }
 @container (max-width:460px) { header strong:has(+#status:not(:empty)) span:first-child { display:none; } header strong:has(+#status:not(:empty)) span+span { display:inline; } }
-.opening .tools,.opening #sides,.opening #savework,.opening nav,.opening #how-open,.opening #save-open { opacity:.45; pointer-events:none; }
+.opening .tools,.opening #sides,.opening #work,.opening nav,.opening #how-open,.opening #save-open { opacity:.45; pointer-events:none; }
 #save-pick summary { cursor:pointer; color:var(--soft); } #save-pick div { display:grid; gap:4px; margin-top:6px; } #save-pick label { display:flex; gap:6px; align-items:baseline; }
+
+#work { align-items:center; flex-wrap:wrap; } #work span { color:var(--soft); flex:1 0 100%; margin-bottom:-2px; } #work button,#work .button { flex:1; padding:4px 8px; text-align:center; justify-content:center; } #owed { background:#fff4e6; border-color:#e8590c; color:#a63d00; } .big.plain { background:none; color:var(--ink); border-color:var(--line); }
+#need { width:min(430px,92vw); max-height:86vh; padding:18px 20px; border:0; border-radius:9px; color:var(--ink); box-shadow:0 12px 50px #0006; } #need[open] { display:flex; flex-direction:column; gap:10px; } #need::backdrop { background:#0008; } #need h2 { margin:0; font-size:18px; } #need p { margin:0; color:var(--soft); font-size:14px; } #need p:empty,#need ul:empty { display:none; } #need #need-bad { color:#a63d00; }
+#need-list { list-style:none; margin:0; padding:4px 0; border:1px solid var(--line); border-radius:6px; overflow:auto; flex:0 1 auto; min-height:44px; max-height:230px; } #need-list li { display:flex; gap:8px; align-items:center; padding:4px 11px; overflow-wrap:anywhere; } #need-list i { flex:none; width:15px; height:15px; border:1.5px solid var(--hot); border-radius:50%; font:700 11px/12px system-ui; text-align:center; } #need-list .have { color:var(--soft); } #need-list .have i { background:#2b8a3e; border-color:#2b8a3e; color:#fff; } #need-list small { margin-left:auto; color:var(--soft); }
+#need .row { justify-content:flex-end; } #need .row>* { flex:none; } #need-add,#need-fresh { background:var(--ink); color:#fff; border-color:var(--ink); } .dragging #need { outline:4px solid var(--hot); } .phone #need-list { font-size:12.5px; }
 
 /* A phone: one row of buttons at the top, the map over the profile, and the lines on a bar at the bottom. */
 .thin,#linebar,#shade { display:none; } .phone .thin { display:inline; } .phone .wide { display:none; }

@@ -13,7 +13,7 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 3. Move **Hide weak** until the layers stand out.
 4. Press **Zoom** and drag a box to look closer. **Full line** goes back.
 5. Go to **3D**. Drag to turn, scroll to zoom, and press ↑ ↓ to peel down through the riverbed.
-6. Press **Save workspace** to keep your labels, figures and settings. Drop that file back in later with the same survey files.
+6. Under **Workspace**, press **Save** to keep your labels, measurements, figures and settings. **Load** brings them back, and lists the survey files to add.
 
 ![The survey lines on a map, with one line as a section](docs/lines.jpg)
 
@@ -24,7 +24,7 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 | Innomar `.raw` | Sections, map and 3D |
 | Innomar ASCII `.txt` (`X Y Z strength`) | The same. Sections are cut from the grid, and **Draw section** cuts your own |
 | Multibeam text (`X Y Z`, same grid as your lines) | The riverbed on the map, sections and 3D |
-| Workspace, labels or figures saved from here | Your work back, with the same survey files |
+| Workspace, labels or figures saved from here | Your work back, once you add the survey files it lists |
 
 ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 50 S (Perth).
 

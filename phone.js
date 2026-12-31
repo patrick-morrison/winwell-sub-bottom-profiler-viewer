@@ -35,7 +35,7 @@ export function makePhone({ step, changed, closeHow }) {
   }
   $('l-prev').onclick = () => step(-1); $('l-next').onclick = () => step(1); $('l-open').onclick = () => sheet(!body.contains('sheet')); $('shade').onclick = () => sheet(false);
   // Opening something from the lists shows it, so they get out of the way.
-  aside.addEventListener('click', e => { if (e.target.closest('li button:not(.x), #newfigure, #savework')) sheet(false); });
+  aside.addEventListener('click', e => { if (e.target.closest('li button:not(.x), #newfigure, #savework, #owed, #work label')) sheet(false); });
   addEventListener('keydown', e => { if (e.key === 'Escape') sheet(false); });
   // Phones grey out kinds of file they do not know, survey files among them, so there they may all be chosen.
   if (matchMedia('(pointer:coarse)').matches) for (const e of document.querySelectorAll('input[type=file]')) e.removeAttribute('accept');

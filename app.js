@@ -88,7 +88,8 @@ for (const [id, name, across] of [['grip-side', '--side', true], ['grip-map', '-
 }
 
 // ---- files --------------------------------------------------------------
-const addFiles = attempt(async list => {
+const addFiles = async list => { $('need').close(); say(''); await takeFiles(list); askFor(); };
+const takeFiles = attempt(async list => {
   const all = [...list], extra = []; list = [];
   // Workspaces, labels and figures made here go on after the survey files.
   for (const f of all) {
@@ -100,7 +101,7 @@ const addFiles = attempt(async list => {
   waiting.push(...extra);
   if (!list.length) {
     const name = saved?.example || extra.find(q => q.recipe)?.recipe.example, x = !lines.length && name && (await listed).find(q => q.name === name);
-    if (x) await openExample(x); else if (lines.length) await settle(); else say('Ready. Now add the survey files it goes with.'); return;
+    if (x) await [...$('examples').children].find(b => b.textContent === x.name).onclick(); else if (lines.length) await settle(); return;
   }
   const raw = list.filter(f => /\.(raw|sbpk)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
   const other = list.filter(f => /\.sbpv$/i.test(f.name)).slice(0, 1), ascii = []; let seaFile = null;
@@ -117,13 +118,13 @@ const addFiles = attempt(async list => {
   if (lines.length) await settle();
 });
 async function addSea(file) {
-  say('Reading the multibeam'); await ask('seabed', { file }); sea = true;
+  say('Reading the multibeam'); await ask('seabed', { file }); sea = true; seaName = file.name;
   if (!lines.length && !volume) return say('Multibeam is ready. Now add lines from the same site.');
   if (lines.length) await gridSea();
   if (volume) { await seaIn3D(); $('s-sea').checked = !$('s-seabox').hidden; cut(); }
   const ok = seaMap || (volume && !$('s-seabox').hidden); say(ok ? 'Multibeam added' : 'That multibeam does not cover this site', !ok);
 }
-for (const id of ['seafile', 'seafile3']) $(id).onchange = attempt(async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await addSea(f); });
+for (const id of ['seafile', 'seafile3']) $(id).onchange = attempt(async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await addSea(f); askFor(false); });
 /** Moves a line's positions from the antenna to the transducer. Distance along the line stays as it was, so labels keep to their echoes. */
 function seat(l) {
   const { path: p, fixes: f } = l.own, { ahead, right } = tuned; if (l.corrected || (!ahead && !right)) { l.path = p; l.fixes = f; return; }
@@ -143,7 +144,7 @@ function makeLine(id, name, file, m) {
 }
 async function addRaw(raw) {
   if (!lines.length || isCut()) await tune(saved?.import);
-  if (isCut()) { lines.length = 0; figures = []; now = home = null; document.body.classList.remove('cuts'); }
+  if (isCut()) { lines.length = 0; figures = []; now = home = owed = null; document.body.classList.remove('cuts'); }
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
   await Promise.all(pool.map(async w => {
     while (next < todo.length) {
@@ -169,7 +170,7 @@ function openLines(start) {
   if (!isCut()) { lines.sort((a, b) => a.name.localeCompare(b.name)); sayDay(); } all('nav button').forEach(b => { b.disabled = false; });
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
-for (const id of ['files', 'files2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+for (const id of ['files', 'files2', 'files3', 'loadwork', 'loadwork2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
 /** How much deeper each line lies than the rest, m, from the bed where lines cross. On a tidal site this is the tide. */
 let matched = null; // the middle gap where lines cross, before and after
 async function lowness() {
@@ -210,7 +211,7 @@ function listLines() {
     b.textContent = l.run; s.textContent = `${Math.round(l.length)} m`; b.append(s); b.onclick = () => pick(l); li.classList.toggle('off', !l.on); li.append(c, b); l.row = li; return li;
   })); total();
 }
-function total() { tellBar(); if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${on.length} lines, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
+function total() { tellBar(); if (isCut()) { $('summary').textContent = volume.step ? `${lines.length} sections, ${metres(volume.step)} apart` : `${lines.length} line${lines.length > 1 ? 's' : ''}, ${Math.round(lines.reduce((a, l) => a + l.length, 0))} m`; return; } const on = lines.filter(l => l.on); $('summary').textContent = `${plural(on.length, 'line')}, ${(on.reduce((a, l) => a + l.length, 0) / 1000).toFixed(1)} km`; }
 function pick(l) {
   if (now) now.row?.setAttribute('aria-current', false);
   if (carried) carry(null, true); now = l; draft = grab = pan = null; l.row?.setAttribute('aria-current', true); l.row?.scrollIntoView({ block: 'nearest' });
@@ -553,7 +554,7 @@ function marksIn(q) {
 /** A figure as text to go inside its PNG, with the labels and measurements it shows. A section takes nothing from other lines or the map. */
 function recipe(f) {
   const use = lines.filter(l => (l.labels.length || l.measures.length) && (l === now || (f.kind !== 'section' && l.on)));
-  return JSON.stringify({ figure: f, site: siteName(), example, lines: Object.fromEntries(use.map(l => [stem(l.name), marksOf(l)])), ...(f.kind !== 'section' && f.kind !== 'site' && { map: spans }) });
+  return JSON.stringify({ figure: f, site: siteName(), example, files: filesOpen(), lines: Object.fromEntries(use.map(l => [stem(l.name), marksOf(l)])), ...(f.kind !== 'section' && f.kind !== 'site' && { map: spans }) });
 }
 /** Puts a saved figure's line, settings and view back on screen. */
 async function see(f, closer) {
@@ -587,10 +588,10 @@ function readFigure(q) {
 }
 $('savework').onclick = () => {
   if (!now) return;
-  const w = { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures,
+  const w = { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures, files: filesOpen(),
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
-    lines: Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...marksOf(l) }])) };
-  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); say('Workspace saved. Open it here again to pick up where you left off.');
+    lines: { ...owed?.lines, ...Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...(!l.cut && { lower: l.lower, sound: tuned.sound }), ...marksOf(l) }])) } };
+  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); kept = work(); const t = tally(Object.values(w.lines), figures.length); say(`Workspace saved${t && ` with ${t}`}`);
 };
 // ---- labels and figures dropped back in ----
 let waiting = [];
@@ -636,7 +637,7 @@ function takeFigure(w) {
 }
 /** Applies whatever came with the survey files, or was dropped before them. */
 async function settle() {
-  const w = waiting, open = []; waiting = []; if (saved) await applyWorkspace();
+  const w = waiting, open = []; waiting = []; if (saved) await applyWorkspace(); else if (owed) takeOwed();
   for (const q of w) { if (q.rows) { placeLabels(q.rows); continue; } const t = importOf(q.recipe.figure?.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); open.push(takeFigure(q.recipe)); } if (open.length === 1) openSaver(open[0]); else if (open.length) say(`${open.length} figures added under Figures`);
 }
 
@@ -654,28 +655,92 @@ $('labels-geo').onclick = () => {
   const r = labelRows(), shape = (q, lon, lat) => { if (q.to_along_m === '') return { type: 'Point', coordinates: [lon, lat] }; const [, , u, v] = place(lines.find(l => stem(l.name) === q.line), q.to_along_m); return { type: 'LineString', coordinates: [[lon, lat], [u, v]] }; };
   saveLabels(JSON.stringify(FC(r.map(({ longitude, latitude, ...q }) => ({ type: 'Feature', properties: Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '')), geometry: shape(q, longitude, latitude) }))), null, 1), 'application/geo+json', 'geojson', r.length);
 };
-function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
+function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || !w.lines || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
 async function applyWorkspace() {
-  const w = saved, ok = (...v) => v.every(Number.isFinite); saved = null; let hit = 0;
+  const w = saved, ok = (...v) => v.every(Number.isFinite), names = Object.keys(w.lines), cuts = 'zone' in w; let hit = 0;
+  // One from another survey changes nothing here. It keeps waiting for its own files.
+  if (names.length && (isCut() ? !cuts : !lines.some(l => w.lines[stem(l.name)]))) return;
+  saved = null; if (unsaved() && !confirm('This replaces the labels and figures you have now. Carry on?')) return;
   { const t = importOf(w.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (isCut()) {
     if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
     for (const q of w.drawn || []) if (q.path?.length > 1 && ok(...q.path.flat()) && !lines.some(l => l.name === q.name)) lines.push(makeCut(String(q.name), q.path, true));
   }
   for (const l of lines) {
-    const q = w.lines[stem(l.name)]; if (!q) continue; hit++; l.on = q.on !== false; const c = q.crop;
-    l.crop = c && ok(c.a, c.b, c.from, c.to) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null;
-    Object.assign(l, marksIn(q));
+    const q = w.lines[stem(l.name)]; if (q) { hit++; dress(l, q, w); }
   }
-  if (!hit) throw new Error('That workspace belongs to other lines');
+  if (!hit && names.length) { saved = w; return; }
+  owed = { w, lines: isCut() ? {} : Object.fromEntries(Object.entries(w.lines).filter(([k]) => !lines.some(l => stem(l.name) === k)).map(([k, q]) => [k, { sound: +w.import?.sound || 0, ...q }])) };
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
   // Workspaces from before these filters existed keep the look they were saved with. Sharpening was once two filters.
   setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...(w.settings && LATER), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null; if (Array.isArray(w.figures)) figures = w.figures.map(readFigure).filter(Boolean);
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
-  crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); say(`Workspace opened, ${hit} of ${lines.length} lines matched`); if (view() === 'site') ensureVolume();
+  crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); if (view() === 'site') ensureVolume();
+  kept = work(); const t = tally(lines, figures.length); say(`Workspace opened${t && ` with ${t}`}`);
 }
+/** Puts a line back as a workspace has it. Its depths are carried over to the sound speed and line matching in use now. */
+function dress(l, q, w) {
+  const c = q.crop, was = tuned.sound, low = l.lower, then = +(q.sound ?? w.import?.sound), sound = then >= LIMITS.sound[0] && then <= LIMITS.sound[1] ? then : 0, lower = Number.isFinite(q.lower) ? q.lower : low;
+  const move = !l.cut && (sound !== was || lower !== low), view = home; if (move) { tuned.sound = sound; redepth(l, lower); }
+  l.on = q.on !== false; l.crop = c && [c.a, c.b, c.from, c.to].every(Number.isFinite) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null; Object.assign(l, marksIn(q));
+  if (move) { tuned.sound = was; redepth(l, low); home = view; }
+}
+
+// ---- what a workspace still needs ----
+// A workspace holds no survey data, so it says which files to add. Labels on lines that are not open yet are kept until they are.
+let owed = null, seaName = '', kept = '', putOff = 0;
+const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text]), l.measures.map(q => [q.a.m, q.b.m, q.text])]), figures]);
+const unsaved = () => (figures.length > 0 || lines.some(l => l.labels.length || l.measures.length)) && work() !== kept;
+const plural = (n, t) => `${n} ${t}${n === 1 ? '' : 's'}`, inWords = a => a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0] || '';
+/** What some lines and figures hold, such as "3 labels and 1 figure". */
+function tally(of, figs) { const m = of.map(q => marksIn(q || {})), sum = k => m.reduce((a, q) => a + q[k].length, 0); return inWords([[sum('labels'), 'label'], [sum('measures'), 'measurement'], [figs, 'figure']].filter(q => q[0]).map(q => plural(...q))); }
+/** The survey files in use, by name, with any that are still missing. */
+function filesOpen() {
+  const f = owed?.w.files, gone = needs().filter(q => !q.have && !q.sea).map(q => q.name);
+  return { lines: isCut() ? [] : [...lines.map(l => l.name), ...gone], grid: isCut() ? volumeFiles.map(q => q.name) : [], sea: seaName || (typeof f?.sea === 'string' ? f.sea : '') };
+}
+/** Every survey file that what was opened goes with, and whether it is here. */
+function needs() {
+  const out = new Map(), names = v => Array.isArray(v) ? v.filter(n => typeof n === 'string' && n) : [], w = saved || owed?.w;
+  const line = (k, name = k) => out.set(k, { name, have: lines.some(l => !l.cut && stem(l.name) === k) }), want = (f, keys, cuts) => {
+    if (cuts || names(f?.grid).length) for (const n of names(f?.grid).length ? names(f.grid) : ['The ASCII export it was made from']) out.set(n, { name: n, have: isCut() });
+    else { for (const k of keys) line(k); for (const n of names(f?.lines)) line(stem(n), n); }
+    if (typeof f?.sea === 'string' && f.sea) out.set(f.sea, { name: f.sea, have: sea, sea: true });
+  };
+  if (w) want(w.files, Object.keys(w.lines), 'zone' in w);
+  for (const { recipe: r, rows } of waiting) { if (r) want(r.files, [...Object.keys(r.lines || {}), r.figure?.line].filter(Boolean)); else for (const q of rows) if (q.line) line(stem(String(q.line))); }
+  return [...out.values()].sort((a, b) => a.have - b.have);
+}
+/** Gives lines added since the workspace opened what it holds for them. */
+function takeOwed() {
+  const got = lines.filter(l => !l.cut && owed.lines[stem(l.name)]), saved = !unsaved(), t = tally(got.map(l => owed.lines[stem(l.name)]), 0); if (!got.length) return;
+  for (const l of got) { dress(l, owed.lines[stem(l.name)], owed.w); delete owed.lines[stem(l.name)]; }
+  if (saved) kept = work(); crossMap = null; listLines(); paintTracks(); now.row?.setAttribute('aria-current', true); marks(); paint(); showSide(); if (t) say(`${t} added from the workspace`);
+}
+/** Lists the files a workspace is waiting for. `open` is false where only the button in the side panel should change. */
+function askFor(open = true) {
+  const all = needs(), gone = all.filter(q => !q.have), other = !!saved && lines.length > 0, first = !lines.length && (!!saved || waiting.length > 0); if (!gone.length && !saved) owed = null;
+  const b = $('owed'), files = n => `${plural(n, 'file')}`; b.hidden = other || first || !gone.length; b.textContent = `${files(gone.length)} missing`; if (b.hidden) putOff = 0;
+  if (!first && !other && (b.hidden || !open || gone.length === putOff)) { $('need').close(); return; }
+  const w = saved || owed?.w, name = String(w?.site || waiting.find(q => q.recipe)?.recipe.site || ''), bad = $('status').classList.contains('bad') ? $('status').textContent : '';
+  const holds = w ? first || other ? tally(Object.values(w.lines), figuresIn(w).length) : tally(Object.values(owed.lines), figuresIn(w).filter(f => owed.lines[f.line]).length) : '';
+  const these = all.length === 1 ? 'this file' : 'these files';
+  $('need-head').textContent = other ? 'This workspace is from another survey' : first ? 'Now add the survey files' : `${files(gone.length)} still missing`;
+  $('need-what').textContent = other ? `${name || 'It'} has ${holds || 'settings only'} and goes with ${w.example ? 'the example' : these}. Start again to close what is open and load it.${unsaved() ? ' Save your own workspace first, as this one is not saved.' : ''}`
+    : first ? w ? `${name || 'This workspace'} has ${holds || 'its settings'} ready. A workspace does not hold the survey itself, so add ${these} and everything goes back in place.` : 'What you opened goes on top of a survey. Add the survey it was made from.'
+      : holds ? `${holds} will come back when you add ${gone.length > 1 ? 'them' : 'it'}.` : 'Everything else in the workspace is open.';
+  $('need-list').replaceChildren(...(other && w.example ? [] : all).map(q => { const li = document.createElement('li'), i = document.createElement('i'), s = document.createElement('small'); li.classList.toggle('have', q.have && !other); i.textContent = q.have && !other ? '✓' : ''; s.textContent = q.sea ? 'multibeam' : ''; li.append(i, q.name, s); return li; }));
+  $('need-count').textContent = other || !all.length ? '' : `${all.length - gone.length} of ${all.length} added`; $('need-bad').textContent = bad; $('need-bad').hidden = !bad;
+  $('need-add').hidden = other; $('need-fresh').hidden = !other; $('need-close').textContent = first || other ? 'Cancel' : 'Carry on without'; if (!$('need').open) $('need').showModal(); $('need-list').scrollTop = 0;
+}
+const figuresIn = w => Array.isArray(w.figures) ? w.figures.map(readFigure).filter(Boolean) : [];
+/** Without its survey a workspace is let go. With some of it open, the side panel keeps a way back to the list. */
+function leaveNeed() { $('need').close(); if (saved || !lines.length) { saved = null; waiting = []; say(''); } else putOff = needs().filter(q => !q.have).length; askFor(false); }
+$('need-close').onclick = leaveNeed; $('need').addEventListener('cancel', e => { if (e.target !== $('need')) return; e.preventDefault(); leaveNeed(); });
+$('owed').onclick = () => { putOff = 0; askFor(); };
+$('need-fresh').onclick = () => { try { sessionStorage.setItem('workspace', JSON.stringify(saved)); location.reload(); } catch { say('Refresh the page, then load the workspace again', true); leaveNeed(); } };
 
 // ---- map ----------------------------------------------------------------
 /** Least-squares plane from metres to degrees, so no projection library is needed at site scale. */
@@ -888,7 +953,7 @@ const openVolume = attempt(async (files, name) => {
   // With no raw lines there are sections to cut, so it opens on those. Beside raw lines it opens in 3D.
   const alone = !lines.length || isCut(), was = view(), title = $('site').value;
   opened++; wantBuild = false;
-  if (alone) { figures = []; show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
+  if (alone) { figures = []; owed = null; show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
   try {
     await inTurn(async () => { volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file'); });
     document.querySelector('[data-go=site]').disabled = false; if (!alone) return say(widened());
@@ -1124,7 +1189,7 @@ async function openExample(x) {
   $('source').hidden = false; const [list, named] = await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp)]);
   await tune({ ahead: x.offset[0], right: x.offset[1], level: x.matched ? 1 : 0 }); $('site').value = x.name; home = x.depths; $('hf').options[1].disabled = !!x.low; early = true;
   try {
-    lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; if (x.matched) { matched = x.matched; for (const l of lines) redepth(l, l.known); } for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {}), { ready: readyAt(x, l.name) }); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean));
+    lines.push(...list.map(({ file, ...m }, i) => makeLine(i + 1, file, there(`${x.folder}/${file}`), m))); example = x.name; if (x.matched) { matched = x.matched; for (const l of lines) redepth(l, l.known); } for (const l of lines) Object.assign(l, marksIn(named.lines[stem(l.name)] || {}), { ready: readyAt(x, l.name) }); figures.push(...named.figures.map(f => readFigure({ ...named.shared, ...f })).filter(Boolean)); kept = work();
     // Its 3D comes ready made for the ground around the wreck, at its own settings.
     $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset, matched: x.matched };
     setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level']; stock.filters = filterKey();
@@ -1146,6 +1211,8 @@ for (const b of $('examples').children) {
   };
   if (b.disabled) b.onclick();
 }
+// A workspace carried over from a survey that was closed for it.
+try { const t = sessionStorage.getItem('workspace'); sessionStorage.removeItem('workspace'); if (t) { readWorkspace(t); addFiles([]); } } catch (e) { console.error(e); }
 // What comes next is fetched while the first page is read, smallest first.
 (async () => {
   for (const x of await listed) await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp), small(readyAt(x, `${x.first}.sbpk`), 'blob')]);
