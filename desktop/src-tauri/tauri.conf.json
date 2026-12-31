@@ -1,0 +1,29 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Winwell Sub-bottom Viewer",
+  "version": "0.1.0",
+  "identifier": "io.github.patrick-morrison.sub-bottom-viewer",
+  "build": { "beforeBuildCommand": "node stage.mjs", "frontendDist": "../dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://server.arcgisonline.com; connect-src 'self' ipc: http://ipc.localhost survey: http://survey.localhost blob: data: https://server.arcgisonline.com",
+      "dangerousDisableAssetCspModification": ["script-src", "style-src"]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVFMUI0OEE2NzgzRjUwQkIKUldTN1VEOTRwa2diWHFhZ1pRdUhCcXJnYjhSUGRWNmNRQmFyVDJIUytMNUdVai8xOE1SYUhBdm8K",
+      "endpoints": ["https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer/releases/latest/download/latest.json"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Education",
+    "copyright": "MIT licence",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "fileAssociations": [{ "ext": ["sbproj"], "name": "Sub-bottom project", "role": "Editor", "mimeType": "application/x-sbproj" }],
+    "macOS": { "signingIdentity": "-", "minimumSystemVersion": "13.0" }
+  }
+}

@@ -32,6 +32,8 @@ ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 
 
 **Processing** lists every step from the files to the picture. Change a setting and the lines and 3D update. Your own files open unprocessed, with the weakest echoes hidden.
 
+**[What each step does, and where it came from](docs/processing.md)** has a sentence and an equation for each.
+
 Start with a **Preset**. **Four Barges** follows the settings in the project report. **James Matthews** comes close to the original ISE grid of that wreck.
 
 - **Line depths**, under **Depth**, moves each line so the bed agrees where lines cross. Use it to take out the tide. The example has it on.

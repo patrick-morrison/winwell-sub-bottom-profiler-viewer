@@ -1,0 +1,90 @@
+# Builds the desktop app for Mac, Windows and Linux.
+# A change to it in a pull request makes builds to try. A tag such as v0.2.0 makes a draft release.
+# Installed copies update themselves once that release is published.
+name: Desktop app
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['desktop/**', '*.js', 'index.html', 'style.css', 'sbp.wasm', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Mac, os: macos-latest, args: '--target universal-apple-darwin --bundles app,dmg', out: 'universal-apple-darwin/release/bundle/dmg/*.dmg' }
+          - { name: Windows, os: windows-latest, args: '--bundles nsis', out: 'release/bundle/nsis/*.exe' }
+          - { name: Linux, os: ubuntu-22.04, args: '--bundles appimage', out: 'release/bundle/appimage/*.AppImage' }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { working-directory: desktop, shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: The tag matches the version
+        if: github.ref_type == 'tag'
+        run: node -e "const v = 'v' + JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json')).version; if (v !== process.env.GITHUB_REF_NAME) { console.error('tauri.conf.json is at ' + v); process.exit(1); }"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { workspaces: desktop/src-tauri }
+      - run: npm ci
+      - run: cargo test --locked
+        working-directory: desktop/src-tauri
+      - name: Build one to try
+        if: github.ref_type != 'tag'
+        run: npx tauri build ${{ matrix.args }}
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'Viewer for ${{ matrix.name }}', path: 'desktop/src-tauri/target/${{ matrix.out }}', if-no-files-found: error }
+      - name: Get the signing keys ready
+        if: github.ref_type == 'tag'
+        env:
+          UPDATES: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_FILE }}
+        run: |
+          need() { if [ -z "$2" ]; then echo "::error::The secret $1 is missing. See desktop/README.md."; exit 1; fi; }
+          need TAURI_SIGNING_PRIVATE_KEY "$UPDATES"
+          if [ "$RUNNER_OS" = macOS ]; then
+            need APPLE_CERTIFICATE "$CERTIFICATE"; need APPLE_CERTIFICATE_PASSWORD "$PASSWORD"
+            need APPLE_API_ISSUER "$ISSUER"; need APPLE_API_KEY "$KEY"; need APPLE_API_KEY_FILE "$KEY_FILE"
+            (umask 077; printf '%s\n' "$KEY_FILE" > "$RUNNER_TEMP/apple.p8")
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/apple.p8" >> "$GITHUB_ENV"
+          fi
+      - name: Build and draft the release
+        if: github.ref_type == 'tag'
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+        with:
+          projectPath: desktop
+          tauriScript: npx tauri
+          args: ${{ matrix.args }} --config src-tauri/release.conf.json
+          tagName: ${{ github.ref_name }}
+          releaseName: Desktop app ${{ github.ref_name }}
+          releaseBody: Pick the .dmg for a Mac, the .exe for Windows or the .AppImage for Linux. It updates itself after that.
+          releaseDraft: true

@@ -1,0 +1,10 @@
+{
+  "name": "sub-bottom-viewer-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri build --debug --bundles app",
+    "build": "RUSTFLAGS=\"--remap-path-prefix=$HOME=~\" tauri build --bundles app"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2.13.1" }
+}

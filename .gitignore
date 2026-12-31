@@ -1,3 +1,7 @@
 target/
 .DS_Store
 data/
+# Files that stay on this computer. Never commit these.
+/local/
+/.claude/launch.json
+/.claude/settings.local.json

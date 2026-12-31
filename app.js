@@ -13,7 +13,7 @@ const $ = id => document.getElementById(id), val = id => +$(id).value, all = q =
 // The map and 3D code are large, so they arrive after the page does.
 let maplibregl = null, makeSite = null;
 const once = f => { let p = null; return () => p ||= f().catch(e => { p = null; throw e; }); };
-const mapCode = once(async () => { maplibregl = await import('./vendor/maplibre/maplibre-gl.mjs'); }), siteCode = once(async () => { ({ makeSite } = await import('./site3d.js')); });
+const mapCode = once(async () => { maplibregl = await import('./vendor/maplibre/maplibre-gl.mjs'); if (window.__TAURI__) maplibregl.setWorkerUrl(new URL('vendor/maplibre/maplibre-gl-worker.mjs', import.meta.url).href); }), siteCode = once(async () => { ({ makeSite } = await import('./site3d.js')); });
 /** A small file from the server, downloaded once. */
 const files = new Map(), small = (url, as = 'json') => files.get(url)?.() ?? (files.set(url, once(async () => { const r = await fetch(url); if (!r.ok) throw new Error('Could not download the example'); return r[as](); })), files.get(url)());
 // One worker owns the volume. A few more prepare sections ahead of time.
@@ -41,10 +41,12 @@ function latest(f) {
 }
 /** At most once per screen refresh. */
 function frameOnce(f) { let due = 0; return () => { due ||= requestAnimationFrame(() => { due = 0; f(); }); }; }
-function download(url, name) { const a = document.createElement('a'); a.href = url; a.download = name; a.click(); if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 5000); }
+function download(url, name) { if (desk) return desk.export(url, name); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 5000); }
 const slug = s => s.replace(/[^\w\-]+/g, '_');
 
 // ---- state --------------------------------------------------------------
+let desk = null, loads = 0; // the desktop app's own files and projects, and how many lots of files are being opened
+const WORK = window.__TAURI__ ? 'project' : 'workspace';
 const lines = [];
 let now = null, frame = null, home = null, tool = '', draft = null;
 let map = null, fit = null, crossMap = null, spans = [];
@@ -88,13 +90,13 @@ for (const [id, name, across] of [['grip-side', '--side', true], ['grip-map', '-
 }
 
 // ---- files --------------------------------------------------------------
-const addFiles = async list => { $('need').close(); say(''); await takeFiles(list); askFor(); };
+const addFiles = async list => { loads++; try { $('need').close(); say(''); await takeFiles(list); askFor(); } finally { loads--; } };
 const takeFiles = attempt(async list => {
   const all = [...list], extra = []; list = [];
   // Workspaces, labels and figures made here go on after the survey files.
   for (const f of all) {
     if (/\.png$/i.test(f.name)) { const w = await recipeIn(f); if (!w) throw new Error(`${f.name} has no figure settings in it`); extra.push({ recipe: w }); }
-    else if (/\.(geo)?json$/i.test(f.name)) { const t = await f.text(); let w = null; try { w = JSON.parse(t); } catch { /* reported by readWorkspace */ } if (Array.isArray(w?.features)) extra.push({ rows: labelsInPoints(w) }); else readWorkspace(t); }
+    else if (/\.((geo)?json|sbproj)$/i.test(f.name)) { const t = await f.text(); let w = null; try { w = JSON.parse(t); } catch { /* reported by readWorkspace */ } if (Array.isArray(w?.features)) extra.push({ rows: labelsInPoints(w) }); else readWorkspace(t); }
     else if (/\.(csv|txt)$/i.test(f.name) && labelsInTable(await f.slice(0, 2000).text())) extra.push({ rows: labelsInTable(await f.text()) });
     else list.push(f);
   }
@@ -118,7 +120,7 @@ const takeFiles = attempt(async list => {
   if (lines.length) await settle();
 });
 async function addSea(file) {
-  say('Reading the multibeam'); await ask('seabed', { file }); sea = true; seaName = file.name;
+  say('Reading the multibeam'); await ask('seabed', { file }); sea = true; seaName = file.name; seaFile = file;
   if (!lines.length && !volume) return say('Multibeam is ready. Now add lines from the same site.');
   if (lines.length) await gridSea();
   if (volume) { await seaIn3D(); $('s-sea').checked = !$('s-seabox').hidden; cut(); }
@@ -586,11 +588,13 @@ function readFigure(q) {
     eye: e && nums(e.from, 3) && nums(e.at, 3) ? { set: ['home', 'top', 'side'].includes(e.set) ? e.set : '', from: e.from, at: e.at } : null,
   };
 }
-$('savework').onclick = () => {
-  if (!now) return;
-  const w = { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures, files: filesOpen(),
+function workspace() {
+  return { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures, files: filesOpen(),
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: { ...owed?.lines, ...Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...(!l.cut && { lower: l.lower, sound: tuned.sound }), ...marksOf(l) }])) } };
+}
+$('savework').onclick = () => {
+  if (!now) return; if (desk) return desk.save(); const w = workspace();
   download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); kept = work(); const t = tally(Object.values(w.lines), figures.length); say(`Workspace saved${t && ` with ${t}`}`);
 };
 // ---- labels and figures dropped back in ----
@@ -637,7 +641,7 @@ function takeFigure(w) {
 }
 /** Applies whatever came with the survey files, or was dropped before them. */
 async function settle() {
-  const w = waiting, open = []; waiting = []; if (saved) await applyWorkspace(); else if (owed) takeOwed();
+  const w = waiting, open = []; waiting = []; if (saved) await applyWorkspace(); if (owed) takeOwed();
   for (const q of w) { if (q.rows) { placeLabels(q.rows); continue; } const t = importOf(q.recipe.figure?.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); open.push(takeFigure(q.recipe)); } if (open.length === 1) openSaver(open[0]); else if (open.length) say(`${open.length} figures added under Figures`);
 }
 
@@ -661,7 +665,7 @@ async function applyWorkspace() {
   const w = saved, ok = (...v) => v.every(Number.isFinite), names = Object.keys(w.lines), cuts = 'zone' in w; let hit = 0;
   // One from another survey changes nothing here. It keeps waiting for its own files.
   if (names.length && (isCut() ? !cuts : !lines.some(l => w.lines[stem(l.name)]))) return;
-  saved = null; if (unsaved() && !confirm('This replaces the labels and figures you have now. Carry on?')) return;
+  saved = null; { const t = 'This replaces the labels and figures you have now. Carry on?'; if ((unsaved() || desk?.named()) && !(desk ? await desk.sure(t, 'Replace') : confirm(t))) return; }
   { const t = importOf(w.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (isCut()) {
     if (w.zone && w.zone !== $('zone').value) { $('zone').value = w.zone; rezone(); }
@@ -678,7 +682,7 @@ async function applyWorkspace() {
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null; if (Array.isArray(w.figures)) figures = w.figures.map(readFigure).filter(Boolean);
   spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); if (view() === 'site') ensureVolume();
-  kept = work(); const t = tally(lines, figures.length); say(`Workspace opened${t && ` with ${t}`}`);
+  if (await desk?.opened() !== false) kept = work(); const t = tally(lines, figures.length); say(`${capital(WORK)} opened${t && ` with ${t}`}`);
 }
 /** Puts a line back as a workspace has it. Its depths are carried over to the sound speed and line matching in use now. */
 function dress(l, q, w) {
@@ -690,7 +694,7 @@ function dress(l, q, w) {
 
 // ---- what a workspace still needs ----
 // A workspace holds no survey data, so it says which files to add. Labels on lines that are not open yet are kept until they are.
-let owed = null, seaName = '', kept = '', putOff = 0;
+let owed = null, seaName = '', seaFile = null, kept = '', putOff = 0;
 const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text]), l.measures.map(q => [q.a.m, q.b.m, q.text])]), figures]);
 const unsaved = () => (figures.length > 0 || lines.some(l => l.labels.length || l.measures.length)) && work() !== kept;
 const plural = (n, t) => `${n} ${t}${n === 1 ? '' : 's'}`, inWords = a => a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0] || '';
@@ -717,7 +721,7 @@ function needs() {
 function takeOwed() {
   const got = lines.filter(l => !l.cut && owed.lines[stem(l.name)]), saved = !unsaved(), t = tally(got.map(l => owed.lines[stem(l.name)]), 0); if (!got.length) return;
   for (const l of got) { dress(l, owed.lines[stem(l.name)], owed.w); delete owed.lines[stem(l.name)]; }
-  if (saved) kept = work(); crossMap = null; listLines(); paintTracks(); now.row?.setAttribute('aria-current', true); marks(); paint(); showSide(); if (t) say(`${t} added from the workspace`);
+  if (saved) kept = work(); crossMap = null; listLines(); paintTracks(); now.row?.setAttribute('aria-current', true); marks(); paint(); showSide(); if (t) say(`${t} added from the ${WORK}`);
 }
 /** Lists the files a workspace is waiting for. `open` is false where only the button in the side panel should change. */
 function askFor(open = true) {
@@ -727,20 +731,20 @@ function askFor(open = true) {
   const w = saved || owed?.w, name = String(w?.site || waiting.find(q => q.recipe)?.recipe.site || ''), bad = $('status').classList.contains('bad') ? $('status').textContent : '';
   const holds = w ? first || other ? tally(Object.values(w.lines), figuresIn(w).length) : tally(Object.values(owed.lines), figuresIn(w).filter(f => owed.lines[f.line]).length) : '';
   const these = all.length === 1 ? 'this file' : 'these files';
-  $('need-head').textContent = other ? 'This workspace is from another survey' : first ? 'Now add the survey files' : `${files(gone.length)} still missing`;
-  $('need-what').textContent = other ? `${name || 'It'} has ${holds || 'settings only'} and goes with ${w.example ? 'the example' : these}. Start again to close what is open and load it.${unsaved() ? ' Save your own workspace first, as this one is not saved.' : ''}`
-    : first ? w ? `${name || 'This workspace'} has ${holds || 'its settings'} ready. A workspace does not hold the survey itself, so add ${these} and everything goes back in place.` : 'What you opened goes on top of a survey. Add the survey it was made from.'
-      : holds ? `${holds} will come back when you add ${gone.length > 1 ? 'them' : 'it'}.` : 'Everything else in the workspace is open.';
+  $('need-head').textContent = other ? `This ${WORK} is from another survey` : first ? 'Now add the survey files' : `${files(gone.length)} still missing`;
+  $('need-what').textContent = other ? `${name || 'It'} has ${holds || 'settings only'} and goes with ${w.example ? 'the example' : these}. Start again to close what is open and load it.${unsaved() ? ` Save what is open first, as it has changes.` : ''}`
+    : first ? w ? `${name || `This ${WORK}`} has ${holds || 'its settings'} ready. A ${WORK} does not hold the survey itself, so add ${these} and everything goes back in place.` : 'What you opened goes on top of a survey. Add the survey it was made from.'
+      : holds ? `${holds} will come back when you add ${gone.length > 1 ? 'them' : 'it'}.` : `Everything else in the ${WORK} is open.`;
   $('need-list').replaceChildren(...(other && w.example ? [] : all).map(q => { const li = document.createElement('li'), i = document.createElement('i'), s = document.createElement('small'); li.classList.toggle('have', q.have && !other); i.textContent = q.have && !other ? '✓' : ''; s.textContent = q.sea ? 'multibeam' : ''; li.append(i, q.name, s); return li; }));
   $('need-count').textContent = other || !all.length ? '' : `${all.length - gone.length} of ${all.length} added`; $('need-bad').textContent = bad; $('need-bad').hidden = !bad;
   $('need-add').hidden = other; $('need-fresh').hidden = !other; $('need-close').textContent = first || other ? 'Cancel' : 'Carry on without'; if (!$('need').open) $('need').showModal(); $('need-list').scrollTop = 0;
 }
 const figuresIn = w => Array.isArray(w.figures) ? w.figures.map(readFigure).filter(Boolean) : [];
 /** Without its survey a workspace is let go. With some of it open, the side panel keeps a way back to the list. */
-function leaveNeed() { $('need').close(); if (saved || !lines.length) { saved = null; waiting = []; say(''); } else putOff = needs().filter(q => !q.have).length; askFor(false); }
+function leaveNeed() { $('need').close(); if (saved || !lines.length) { saved = null; waiting = []; say(''); desk?.dropped(); } else putOff = needs().filter(q => !q.have).length; askFor(false); }
 $('need-close').onclick = leaveNeed; $('need').addEventListener('cancel', e => { if (e.target !== $('need')) return; e.preventDefault(); leaveNeed(); });
 $('owed').onclick = () => { putOff = 0; askFor(); };
-$('need-fresh').onclick = () => { try { sessionStorage.setItem('workspace', JSON.stringify(saved)); location.reload(); } catch { say('Refresh the page, then load the workspace again', true); leaveNeed(); } };
+$('need-fresh').onclick = () => { if (desk?.again()) return; try { sessionStorage.setItem('workspace', JSON.stringify(saved)); location.reload(); } catch { say('Refresh the page, then load the workspace again', true); leaveNeed(); } };
 
 // ---- map ----------------------------------------------------------------
 /** Least-squares plane from metres to degrees, so no projection library is needed at site scale. */
@@ -997,6 +1001,7 @@ const DEEP = [-1, 4];
 let hist = null, weak = 256, full = false, reaching = Promise.resolve();
 const BATCH = 8e6, millions = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
 const reach = level => reaching = reaching.catch(() => {}).then(async () => {
+  if (!hist) return;
   const v = volume, all = hist, count = (a, b) => { let n = 0; for (let i = a; i < b; i++) n += all[i]; return n; }, goal = count(level, 256), big = goal - count(weak, 256) > BATCH;
   while (weak > level && !full && v === volume && all === hist) {
     let to = weak, n = 0; while (to > level && (!n || n + all[to - 1] <= BATCH)) n += all[--to];
@@ -1218,3 +1223,9 @@ try { const t = sessionStorage.getItem('workspace'); sessionStorage.removeItem('
   for (const x of await listed) await Promise.all([small(there(x.lines).url + stamp), small(there(x.labels).url + stamp), small(readyAt(x, `${x.first}.sbpk`), 'blob')]);
   await fetch(`sbp.wasm${stamp}`).then(r => r.blob()); await mapCode(); await siteCode();
 })().catch(() => {});
+if (window.__TAURI__) {
+  const { makeDesk } = await import('./desktop.js');
+  desk = makeDesk({ addFiles, addSea: attempt(async f => { await addSea(f); askFor(false); }), say, unsaved, site: siteName, lines: () => lines.length, busy: () => loads > 0, kept: () => { kept = work(); }, workspace: () => JSON.stringify(workspace(), null, 1),
+    ready: () => !!now && !saved && !loads && !document.body.classList.contains('opening'), inUse: () => [...new Set([...lines.map(l => l.file), ...volumeFiles, seaFile].map(f => f?.id).filter(Number.isInteger))] });
+  await desk.start();
+}

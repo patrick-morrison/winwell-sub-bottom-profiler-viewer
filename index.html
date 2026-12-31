@@ -7,17 +7,17 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=79d73681">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=79d73681","./tags.js":"./tags.js?v=79d73681","./figure.js":"./figure.js?v=79d73681","./site3d.js":"./site3d.js?v=79d73681","./cuts.js":"./cuts.js?v=79d73681","./methods.js":"./methods.js?v=79d73681","./save.js":"./save.js?v=79d73681","./labels.js":"./labels.js?v=79d73681","./photo.js":"./photo.js?v=79d73681","./phone.js":"./phone.js?v=79d73681","./palettes.js":"./palettes.js?v=79d73681"}}</script>
-<link rel="modulepreload" href="figure.js?v=79d73681">
-<link rel="modulepreload" href="palettes.js?v=79d73681">
-<link rel="modulepreload" href="cuts.js?v=79d73681">
-<link rel="modulepreload" href="methods.js?v=79d73681">
-<link rel="modulepreload" href="save.js?v=79d73681">
-<link rel="modulepreload" href="labels.js?v=79d73681">
-<link rel="modulepreload" href="photo.js?v=79d73681">
-<link rel="modulepreload" href="phone.js?v=79d73681">
-<script type="module" src="app.js?v=79d73681"></script>
+<link rel="stylesheet" href="style.css?v=f618508a">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=f618508a","./tags.js":"./tags.js?v=f618508a","./figure.js":"./figure.js?v=f618508a","./site3d.js":"./site3d.js?v=f618508a","./cuts.js":"./cuts.js?v=f618508a","./methods.js":"./methods.js?v=f618508a","./save.js":"./save.js?v=f618508a","./labels.js":"./labels.js?v=f618508a","./photo.js":"./photo.js?v=f618508a","./phone.js":"./phone.js?v=f618508a","./palettes.js":"./palettes.js?v=f618508a"}}</script>
+<link rel="modulepreload" href="figure.js?v=f618508a">
+<link rel="modulepreload" href="palettes.js?v=f618508a">
+<link rel="modulepreload" href="cuts.js?v=f618508a">
+<link rel="modulepreload" href="methods.js?v=f618508a">
+<link rel="modulepreload" href="save.js?v=f618508a">
+<link rel="modulepreload" href="labels.js?v=f618508a">
+<link rel="modulepreload" href="photo.js?v=f618508a">
+<link rel="modulepreload" href="phone.js?v=f618508a">
+<script type="module" src="app.js?v=f618508a"></script>
 <script>
 // Phones, either way up, get their own layout.
 window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
@@ -39,7 +39,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener" class="button wide" id="guide" title="How to use the viewer">Guide</a>
     <button class="button" id="how-open" aria-expanded="false" aria-controls="how" title="Every step from the files to the picture, and its settings">Processing<span id="how-way"></span></button>
     <button class="button" id="save-open" title="Make a figure of the map, a section or the 3D view">Figure</button>
-    <label class="button"><input id="files" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add<span class="wide"> files</span></label>
+    <label class="button"><input id="files" type="file" multiple accept=".json,.sbproj,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Add<span class="wide"> files</span></label>
   </div>
 </header>
 
@@ -49,8 +49,8 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
   <p>Got multibeam? <span class="wide">Drop it in too</span><span class="thin">Choose it too</span>, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
   <p>Files stay on your <span class="wide">computer</span><span class="thin">phone</span>. New here? <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener">Read the guide</a>.</p>
-  <label class="button big"><input id="files2" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
-  <label class="button big plain" title="A .json file saved from here, with your labels, measurements, figures and settings"><input id="loadwork2" type="file" multiple accept=".json">Load workspace</label>
+  <label class="button big"><input id="files2" type="file" multiple accept=".json,.sbproj,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
+  <label class="button big plain" title="A .json file saved from here, with your labels, measurements, figures and settings"><input id="loadwork2" type="file" multiple accept=".json,.sbproj">Load workspace</label>
   <p class="or">or see an example</p>
   <div id="examples"><button autocomplete="off" onclick="this.disabled=true;opening(this)">Applecross barge</button></div>
   <p id="credit">A barge buried in the Swan River, with 42 survey lines, multibeam and 3D. Data from the <a href="https://winwellfoundation.org/" target="_blank" rel="noopener">Winwell Foundation</a>'s <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Four Barges Project</a>, led by Dr Trevor Winton and funded by the Heritage Council of Western Australia. Multibeam from Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
@@ -66,7 +66,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <p id="source" hidden>Data: <a href="https://patrick-morrison.github.io/winwell-opendata/" target="_blank" rel="noopener">Winwell Foundation, Four Barges Project</a>. Multibeam: Justin Anning. <a href="https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf" target="_blank" rel="noopener">Read the report</a>.</p>
     <p class="thin" id="help"><a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener">Guide to the viewer</a></p>
     <button id="owed" title="The workspace goes with files that are not open yet" hidden></button>
-    <div class="row" id="work"><span>Workspace</span><button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. The survey files stay separate.">Save</button><label class="button" title="Opens a workspace saved from here"><input id="loadwork" type="file" multiple accept=".json">Load</label></div>
+    <div class="row" id="work"><span>Workspace</span><button id="savework" title="Saves your labels, measurements, figures, zooms and settings as a small file. The survey files stay separate.">Save</button><label class="button" title="Opens a workspace saved from here"><input id="loadwork" type="file" multiple accept=".json,.sbproj">Load</label></div>
     <div class="group" id="sides" role="group" aria-label="Show in this panel"><button data-side="lines" aria-pressed="true">Lines</button><button data-side="labels" aria-pressed="false">Labels</button><button data-side="figures" aria-pressed="false">Figures</button></div>
   </aside>
   <section id="mapwrap">
@@ -145,7 +145,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <label id="way" title="Sets the filters below. James Matthews and Four Barges set the voxels and stretch too.">Preset <select id="f-way"><option value="none">Unprocessed</option><option value="matthews">James Matthews</option><option value="report">Four Barges</option><option value="own" disabled>Your own</option></select></label>
     <ol></ol>
     <div class="row" id="how-again"><button type="button" id="how-reset" title="The settings the files opened with">Reset</button></div>
-    <p>Changes apply straight away, to the lines and the 3D. Steps with no reference are this viewer's own. Check results against Innomar's ISE.</p>
+    <p>Changes apply straight away, to the lines and the 3D. Steps with no reference are this viewer's own. Check results against Innomar's ISE. <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer/blob/main/docs/processing.md" target="_blank" rel="noopener">What each step does</a></p>
     <div id="parts" hidden>
       <div id="p-channel"><label>Channel <select id="hf"><option value="0">Low frequency</option><option value="1">High frequency</option></select></label></div>
       <div id="p-offset"><label title="How far the transducer is ahead of the GPS antenna. Use a minus for behind.">Transducer ahead <span><input data-tune="ahead" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><label title="How far the transducer is to the right of the GPS antenna, facing forward. Use a minus for the left.">To starboard <span><input data-tune="right" type="number" min="-20" max="20" step="0.1" placeholder="0"> m</span></label><button type="button" id="use-offset" hidden></button></div>
@@ -227,7 +227,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <ul id="need-list"></ul>
   <p id="need-count"></p>
   <p id="need-bad" hidden></p>
-  <div class="row"><button id="need-close"></button><button id="need-fresh">Start again</button><label class="button" id="need-add"><input id="files3" type="file" multiple accept=".json,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label></div>
+  <div class="row"><button id="need-close"></button><button id="need-fresh">Start again</button><label class="button" id="need-add"><input id="files3" type="file" multiple accept=".json,.sbproj,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label></div>
 </dialog>
 <div id="drop">Drop to add</div>
 </body>
