@@ -17,7 +17,7 @@ npm install
 npm run build
 ```
 
-On Windows and Linux, run `npx tauri build` in place of the second line. `stage.mjs` copies the website's files into `dist/` first, so the app always has the same code as the page. `web/` holds the two files only the app uses. Run the tests with `cargo test` in `src-tauri/`.
+On Windows and Linux, run `npx tauri build` in place of the second line. `stage.mjs` copies the website's files into `dist/` first, so the app always has the same code as the page. `web/` holds the two files only the app uses. To run the tests, do `node stage.mjs` here once, then `cargo test` in `src-tauri/`.
 
 ## Release a new version
 
