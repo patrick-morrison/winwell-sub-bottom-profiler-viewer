@@ -43,7 +43,7 @@ pub const HELP: &str = "  Filters (ascii, section, grid and score), off unless g
         --despike 4     drop one-ping spikes this many times stronger than their neighbours
         --stack 5       average this many neighbouring pings
         --median 3      take the middle value of this many neighbouring pings
-        --rise          sharpen layers: keep only how much the echo strengthens with depth, like ISE's Algo 1P
+        --rise          sharpen layers: keep only how much the echo strengthens with depth. Our version of ISE's Algo 1P
         --cut 5         drop everything under this percentage of full scale
         --noise 1.5     subtract this many times the background noise
         --water 1       subtract this many times the level of the water above the bed
@@ -76,17 +76,30 @@ impl Filters {
         if let Some((a, b)) = self.band { v.push(format!("band {a}-{b} kHz")); }
         if self.ringing > 1 { v.push(format!("ringing {}", self.ringing)); }
         if self.despike > 0.0 { v.push(format!("despike {}", self.despike)); }
-        if self.stack > 1 { v.push(format!("stack {}", self.stack)); }
         if self.median > 1 { v.push(format!("median {}", self.median)); }
-        if self.rise { v.push("sharpened".into()); }
-        if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
+        if self.stack > 1 { v.push(format!("stack {}", self.stack)); }
         if self.noise > 0.0 { v.push(format!("noise {}", self.noise)); }
         if self.water > 0.0 { v.push(format!("water noise {}", self.water)); }
         if self.multiples > 0.0 { v.push(format!("multiples {}%", (self.multiples * 100.0).round())); }
         if self.swell > 0.0 { v.push(format!("swell {} s", self.swell)); }
         if self.gain > 0.0 { v.push(format!("gain {} dB/m", self.gain)); }
+        if self.rise { v.push("sharpened".into()); }
+        if self.cut > 0.0 { v.push(format!("cut {}%", (self.cut * 1000.0).round() / 10.0)); }
         if self.agc > 0.0 { v.push(format!("agc {} m", self.agc)); }
         if v.is_empty() { "none".into() } else { v.join(", ") }
+    }
+
+    /// Whether a cycle of the signal covers a number of samples that layers can be sharpened with.
+    pub fn sharpens(f: &RawFile, hf: bool) -> Option<isize> {
+        let cycle = (f.sample_rate / if hf { f.hf_hz } else { f.lf_hz } as f64).round() as isize;
+        (3..200).contains(&cycle).then_some(cycle)
+    }
+    /// What these filters can't do to this file, as an error, and what they may spoil, as a warning.
+    pub fn suits(&self, f: &RawFile, hf: bool) -> Result<Option<String>, String> {
+        if self.rise && Self::sharpens(f, hf).is_none() { return Err(format!("{}: --rise needs 3 to 199 samples in a cycle of the signal, so it can't be used on this channel", f.name)); }
+        let khz = if hf { f.hf_hz } else { f.lf_hz } as f64 / 1000.0;
+        if let Some((_, b)) = self.band { if b * 2000.0 > f.sample_rate { return Err(format!("{}: --band is in kHz, and can go up to {:.0} for this file", f.name, f.sample_rate / 2000.0)); } }
+        Ok(self.band.filter(|(a, b)| khz < a + 1.0 || khz > b - 1.0).map(|(a, b)| format!("the signal is {khz} kHz, at the edge of the {a}-{b} kHz band or outside it. That weakens it or takes it out")))
     }
 
     /// Filtered signal strength for every ping of a file.
@@ -132,9 +145,8 @@ impl Filters {
         }
         if self.water > 0.0 || self.multiples > 0.0 || self.swell > 0.0 || self.gain > 0.0 { self.from_bed(f, &mut e); }
         // Too few samples in a cycle of the high channel for this to mean anything.
-        let cycle = (f.sample_rate / if hf { f.hf_hz } else { f.lf_hz } as f64).round() as isize;
-        let fits = (3..200).contains(&cycle);
-        let rise = self.rise && fits;
+        let cycle = Self::sharpens(f, hf);
+        let (rise, cycle) = (self.rise && cycle.is_some(), cycle.unwrap_or(0));
         if rise || self.cut > 0.0 {
             let floor = (self.cut * FULL) as f32;
             // Fitted to five section exports from ISE and checked on eight others. A layer lands where ISE

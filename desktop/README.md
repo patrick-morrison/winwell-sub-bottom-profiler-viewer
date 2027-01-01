@@ -1,5 +1,7 @@
 # Desktop app
 
+An independent project, not made, endorsed or supported by Innomar. If something goes wrong, [tell us](https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer/issues).
+
 The same viewer as a program for Mac, Windows and Linux, built with [Tauri](https://tauri.app/). It works without the internet, apart from the satellite photo. VR and AR stay on the website.
 
 - **Projects** are `.sbproj` files. They are the website's workspace files under another name, so either opens in both.

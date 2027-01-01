@@ -1,7 +1,7 @@
 // Each palette is a list of [r, g, b] stops from weak to strong.
 const hex = s => s.match(/.{6}/g).map(c => [0, 2, 4].map(i => parseInt(c.slice(i, i + 2), 16)));
 export const palettes = {
-  // Innomar ISE's ten-colour palette, as used in the Four Barges report.
+  // The ten colours of the 3D figures in the Four Barges report.
   report: hex('00a5ff0050ff0000ff0000a550ffa500ff5096ff00ffff00ffa000ff0000'),
   // The colours of the report's Applecross sections. The 15th is the white behind them.
   report15: hex('0000780000b40000ff00780000c00000ff00ccff00ffff00ffcc00ffa800ff9000ff4800ff0000cc0000'),

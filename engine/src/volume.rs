@@ -627,23 +627,46 @@ impl Volume {
     }
 }
 
+/// The numbers in a row of text, split by spaces, tabs, commas or semicolons. A comma inside a number is a decimal point
+/// where something else splits the row and there are no points in it.
+pub fn cells(l: &str) -> Vec<Option<f64>> {
+    let l = l.trim();
+    let point = !l.contains('.') && l.contains(|c: char| c == ';' || c.is_whitespace());
+    let b = l.as_bytes();
+    let digit = |i: Option<usize>| i.and_then(|i| b.get(i)).is_some_and(u8::is_ascii_digit);
+    let t: String = l.char_indices().map(|(i, c)| if c == ',' && point && digit(i.checked_sub(1)) && digit(Some(i + 1)) { '.' } else { c }).collect();
+    t.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|s| !s.is_empty()).map(|s| s.parse::<f64>().ok()).collect()
+}
+/// How many rows of a file couldn't be read, leaving out blank ones and any heading above the first good row.
+pub fn unread(t: &str) -> usize {
+    t.lines().filter(|l| !l.trim().is_empty()).map(|l| { let v = cells(l); v.len() >= 4 && v[..4].iter().all(Option::is_some) }).skip_while(|good| !good).filter(|good| !good).count()
+}
 /// ASCII exports: X Y Z M per line. Returns the points, the factor that turns Z into metres, and whether that is unsure.
 /// Exports from 2025 step 0.1 or 0.11 because they are in decimetres. A grid in metres with boxes 10 cm deep steps the same.
 /// One less than half a metre deep in all would be no survey, so that one is in metres. Any other could be either.
 pub fn read_ascii(t: &str) -> Result<(Vec<[f64; 4]>, f64, bool), String> {
     let p: Vec<[f64; 4]> = t.lines().filter_map(|l| {
-        let mut v = l.split([' ', ',', '\t', ';']).filter(|s| !s.is_empty()).map(|s| s.trim().parse::<f64>().ok());
-        Some([v.next()??, v.next()??, v.next()??, v.next()??])
-    }).collect();
+        let v = cells(l);
+        Some([(*v.first()?)?, (*v.get(1)?)?, (*v.get(2)?)?, (*v.get(3)?)?])
+    }).filter(|q| q.iter().all(|v| v.is_finite())).collect();
     if p.len() < 10 { return Err("no X Y Z strength rows found".into()); }
+    let r = |q: usize| p.iter().fold((f64::MAX, f64::MIN), |m, v| (m.0.min(v[q]), m.1.max(v[q])));
+    let (x, y, far) = (r(0), r(1), r(2));
+    // A whole survey within half of one unit, at places a longitude and latitude could have.
+    if x.0 >= -180.0 && x.1 <= 360.0 && y.0 >= -90.0 && y.1 <= 90.0 && x.1 - x.0 < 0.5 && y.1 - y.0 < 0.5 { return Err("the first two columns look like degrees. They need to be east and north in metres".into()); }
     let mut z: Vec<i64> = p.iter().take(400_000).map(|q| (q[2].abs() * 1000.0).round() as i64).collect();
     z.sort_unstable(); z.dedup();
     let mut d: Vec<i64> = z.windows(2).map(|w| w[1] - w[0]).collect();
     d.sort_unstable();
     let step = d.get(d.len() / 2).copied().unwrap_or(0);
     let either = (90..=125).contains(&step);
-    let tenths = either && z[z.len() - 1] - z[0] >= 5000;
-    Ok((p, if tenths { 0.1 } else { 1.0 }, tenths))
+    let deep = z[z.len() - 1] - z[0];
+    let tenths = either && deep >= 5000;
+    // Steps of 1 to 5 over more than 50 would be a very deep and coarse grid in metres, and an ordinary one in centimetres.
+    let hundredths = (900..=5250).contains(&step) && deep >= 50_000;
+    let k = if hundredths { 0.01 } else if tenths { 0.1 } else { 1.0 };
+    if (far.1 - far.0) * k > 1000.0 || far.0.abs().max(far.1.abs()) * k > 12_000.0 { return Err(format!("the third column runs from {} to {}, too far to be depths in metres. Check its units and the decimal separator", far.0, far.1)); }
+    Ok((p, k, tenths || hundredths))
 }
 
 /// Some exports are not grids but the pings of survey lines, one after another. Returns the path of
@@ -891,5 +914,14 @@ mod tests {
         // Steps of 0.1 could be either, which is said. Three metres of them are not three tenths of a metre of survey.
         assert!(read_ascii(&(0..90).map(|k| row(k as f64, 0.1)).collect::<Vec<_>>().join("\n")).unwrap().2);
         let (_, k, unsure) = read_ascii(&(0..30).map(|k| row(k as f64, 0.1)).collect::<Vec<_>>().join("\n")).unwrap(); assert!(k == 1.0 && !unsure);
+        // The same survey written in centimetres, down to 9 m.
+        let (_, k, unsure) = read_ascii(&(0..900).map(|k| row(k as f64, 1.0)).collect::<Vec<_>>().join("\n")).unwrap(); assert!(k == 0.01 && unsure);
+        // Decimal commas, degrees, millimetres and broken rows.
+        let comma: String = (0..30).map(|i| format!("458{i},12;6458999,5;{},25;100\n", 5 + i % 3)).collect();
+        assert_eq!(read_ascii(&comma).unwrap().0[1], [4581.12, 6458999.5, 6.25, 100.0]);
+        assert_eq!(cells("1,2,3,4"), cells("1, 2, 3, 4"));
+        assert!(read_ascii(&(0..30).map(|i| format!("115.86{i} -32.04{i} 5 100\n")).collect::<String>()).unwrap_err().contains("degrees"));
+        assert!(read_ascii(&(0..30).map(|i| format!("{i} {} {} 100\n", i * 2, 5990 + i * 60)).collect::<String>()).unwrap_err().contains("units"));
+        assert_eq!(unread("X Y Z M\n1 2 3 4\n\n1 2 x 4\n1 2 3\n5 6 7 8\n"), 2);
     }
 }

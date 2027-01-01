@@ -6,8 +6,8 @@ use std::cell::RefCell;
 
 #[derive(Default)]
 struct State { file: Option<raw::RawFile>, build: Option<Builder>, parts: Vec<Part>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
-    // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
-    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, unsure: bool, files: usize,
+    // ASCII exports read so far: points in metres, survey lines by file, and what turns their depths into metres.
+    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, unit: f64, unsure: bool, unread: usize, files: usize,
     // Sound speed to use in place of the one in each raw file, m/s. 0 keeps the file's own.
     sound: f64,
     // Where the transducer is from the antenna, m ahead and to starboard.
@@ -195,13 +195,13 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
 #[no_mangle] pub unsafe extern "C" fn ascii_add(p: *mut u8, n: usize, first: u32, unit: f64) -> u32 {
     let b = take(p, n);
     run(|s| {
-        if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.tenths = false; s.unsure = false; s.files = 0; }
-        let (mut pts, k, unsure) = read_ascii(&String::from_utf8_lossy(&b))?;
+        if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.unit = 1.0; s.unsure = false; s.unread = 0; s.files = 0; }
+        let (mut pts, k, unsure) = { let t = String::from_utf8_lossy(&b); s.unread += unread(&t); read_ascii(&t)? };
         let k = if unit > 0.0 { unit } else { k };
         drop(b);
         for q in &mut pts { q[2] *= k; }
         s.tracks.extend(tracks(&pts).into_iter().map(|t| (s.files, t)));
-        s.tenths |= k == 0.1; s.unsure |= unsure && unit <= 0.0; s.files += 1;
+        s.unit = s.unit.min(k); s.unsure |= unsure && unit <= 0.0; s.files += 1;
         if s.pts.is_empty() { s.pts = pts; } else { s.pts.extend(pts); }
         Ok(vec![])
     })
@@ -230,9 +230,9 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
         let mut b = Builder::new(Spec { cell, dz, reach: cell * 2.0, from: near - dz / 2.0, to: far + dz / 2.0, area: [x.0, y.0, x.1, y.1], pick })?;
         b.add_points(&pts, 1.0);
         drop(pts);
-        let mut v = b.finish(if s.tenths { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
+        let mut v = b.finish(&format!("ASCII export, depths read as {}", match s.unit { u if u < 0.05 => "centimetres", u if u < 0.5 => "decimetres", _ => "metres" }))?;
         v.info.pop();
-        v.info += &format!(",\"unit\":{},\"unsure\":{},\"asked\":{asked}}}", if s.tenths { 0.1 } else { 1.0 }, s.unsure);
+        v.info += &format!(",\"unit\":{},\"unsure\":{},\"unread\":{},\"asked\":{asked}}}", s.unit, s.unsure, s.unread);
         if !s.tracks.is_empty() {
             let t: Vec<String> = s.tracks.iter().map(|(f, t)| format!("{{\"file\":{f},\"path\":[{}]}}", t.iter().map(|q| format!("[{:.2},{:.2}]", q[0], q[1])).collect::<Vec<_>>().join(","))).collect();
             v.info.pop();

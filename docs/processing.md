@@ -1,12 +1,14 @@
 # What each step does, and where it came from
 
-The steps are in the order they run. The names match **Processing** in the viewer. **ISE** is Innomar's own software, and **the report** is the [Four Barges report](https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf).
+The steps are in the order they run. The names match **Processing** in the viewer. **ISE** is Innomar's own software. Innomar had no part in this, and hasn't checked it. Where a step is like one in ISE, it is our own version. **The report** is the [Four Barges report](https://winwellfoundation.org/wp-content/uploads/2026/02/4-Barges-Project-Final-Report.pdf).
 
 In the equations, $x$ is the recorded signal, $E$ its strength, $i$ the ping and $z$ the depth. $\bar{E}$ is an average.
 
-The **Sharpened** preset follows the Four Barges report with **Median pings**, **Remove under** and **Sharpen layers**, and adds **Keep 5 to 15 kHz**. Every other filter is off until you turn it on.
+The **Sharpened** preset uses the median, threshold and sharpening of the Four Barges report (**Median pings**, **Remove under** and **Sharpen layers**), and adds **Keep 5 to 15 kHz**. Every other filter is off until you turn it on.
 
-Use that preset to see the edges of layers. It matches the look of the report, and it costs some reliability. At Applecross we built the 3D from each half of the survey and compared the buried echoes. They agreed at 0.69 unprocessed, 0.70 with the band and median, and 0.44 with the whole preset, where 1 is perfect. `sbp-raw score` runs this test on any survey. This gives the first of those numbers, from the `engine` folder, and the filters go on the end:
+The **Light clean-up** preset is a median of 3 pings, and removes under 1% of full scale, with 15 cm boxes and gaps filled to 30 cm. We chose these because they came closest to the original ISE grid of the James Matthews, with a correlation of 0.92. That is a best fit to one survey, and not a separate test.
+
+Use **Sharpened** to see the edges of layers. It is close to the look of the report, and it costs some reliability. At Applecross we built the 3D from each half of the survey and compared the buried echoes. They agreed at 0.69 unprocessed, 0.70 with the band and median, and 0.44 with all of **Sharpened**, where 1 is perfect. `sbp-raw score` runs this test on any survey. This gives the first of those numbers, from the `engine` folder, and the filters go on the end:
 
 ```sh
 ./target/release/sbp-raw score ../examples/applecross --level --ahead 1.2 --right 2.5
@@ -38,9 +40,9 @@ $$\min_s \sum \left\lvert d_{ij} - (s_i - s_j) \right\rvert$$
 
 ## Filters
 
-**Keep … to … kHz.** Keeps only the frequencies the sounder sent out, which cuts hum and other noise.
+**Keep … to … kHz.** Keeps only the frequencies around the low channel's, which cuts hum and other noise.
 
-*From:* a standard band-pass filter, set around the low channel's frequency.
+*From:* a standard band-pass filter. It starts at 5 to 15 kHz, which suits a 10 kHz low channel. Change it for any other.
 
 **Remove ringing.** Takes off the average of the 401 pings around each one, which removes level stripes that repeat on every ping.
 
@@ -66,7 +68,7 @@ $$E'_i = \mathrm{median}(E_{i-1}, E_i, E_{i+1})$$
 
 **Average pings.** Averages neighbouring pings, which calms speckle and blurs things sideways.
 
-*From:* ISE calls this stacking. The report left it off.
+*From:* a running average, which ISE calls smoothing. ISE's stacking is another thing: it merges each group of pings into one, so fewer are left. The report left stacking off.
 
 **Remove noise.** Takes $m$ times each ping's own quiet level off it. The quiet level is the value that an eighth of its readings fall below.
 
@@ -78,7 +80,7 @@ $$E' = \max(0,\ E - m\,E_{12.5\%})$$
 
 $$E' = \max(0,\ E - m\,\bar{E}_{\mathrm{water}})$$
 
-*From:* ISE has a step like it. It made little difference at Applecross.
+*From:* ISE has a step like it. Ours made little difference at Applecross.
 
 **Bed repeats.** Fades the second copy of the bed that shows at about twice its depth. It lines 201 pings up on that depth, averages them to get the copy $M$, and takes off a share $q$ of what stands above its quiet level $M_{25\%}$. It works from 20 cm above that depth to 1.5 m below it.
 
@@ -96,7 +98,7 @@ $$E'(z) = E(z + b - \bar{b})$$
 
 $$E' = E \times 10^{\,g h / 20}$$
 
-*From:* ISE has a step like it. It didn't bring out anything more in our tests.
+*From:* ISE has a step like it. Ours didn't bring out anything more in our tests.
 
 **Remove under.** Sets anything weaker than a share of full scale to zero.
 
@@ -106,7 +108,7 @@ $$E' = E \times 10^{\,g h / 20}$$
 
 $$E'(z) = \max\left(0,\ A(z - \tfrac{\lambda}{7}) - A(z - \lambda)\right)$$
 
-*From:* the report's settings, where ISE calls it Algo 1P. Innomar's guide doesn't give the formula, so we fitted it to ISE exports of five lines. It correlated with ISE at 0.95 on eight others. Those exports aren't ours to publish, so you can't repeat that test from this repository. A layer shows at its top edge, so its thickness can't be measured with this on.
+*From:* the report's settings, where ISE calls it Algo 1P. Innomar's guide doesn't give the formula, so we fitted ours to ISE exports of five lines, by comparing what went in with what came out. It correlated with ISE at 0.95 on eight others. Against the project's own ISE grid of Applecross it is about 0.80, or 0.86 with that grid moved 1 cm. Those exports aren't ours to publish, so you can't repeat that test from this repository. A layer shows at its top edge, so its thickness can't be measured with this on.
 
 **Even out.** Divides each reading by the average around it, so faint and strong depths look alike.
 
@@ -160,12 +162,49 @@ These are for Applecross, in 7 m of calm river with RTK positions. `sbp-raw chec
 - **Depth itself:** that one offset is 0.98 m. The two surveys were measured from different zeros, and we have nothing to check ours against. Use depths below the bed, or tie them to a known level.
 - **Below the bed:** add the sound speed in sediment, which can make a layer up to a tenth deeper than it reads.
 
+## How this compares with ISE
+
+Only three things have been measured against ISE itself: the zero of depth, **Sharpen layers**, and finished grids. For the rest, we compared with what the ISE 2.9 guide (2017) says each step does. Newer versions may differ.
+
+| Step | Does ISE have it? | How ours compares |
+|---|---|---|
+| Zero of depth | Yes | Set to match ISE's exports |
+| Position | Yes | Similar |
+| Antenna offset | Yes, for text files | Similar |
+| Sound speed by layer | Yes | We don't have this. One speed is used all the way down |
+| Tide | Yes, from a tide file or by hand | Different. We use where lines cross |
+| Motion sensor | Yes | We don't have this, unless the file is already corrected |
+| Swell | Yes | Similar. Both follow the bed |
+| Keep kHz | Yes | Similar. ISE can choose the band itself |
+| Remove ringing | Not that we found | A standard method |
+| Median pings | Yes, on or off | Similar. The guide doesn't give its width |
+| Average pings | Yes, called smoothing | Same idea |
+| Remove noise | Yes, several kinds | Our own method |
+| Water noise, bed repeats | Yes | Same purpose, our own methods |
+| Gain per metre | Yes | Same idea |
+| Sharpen layers | Yes, called Algo 1P | Our own fit. Correlation 0.95 on eight lines, and about 0.80 with the whole Applecross grid, both on the low channel |
+| Even out | Not in 2.9 | A standard method |
+| Bed | Yes | Similar. Both look for a share of a strong echo |
+| 3D | Yes, in a separate program | Similar. Correlation 0.92 with one ISE grid, which we tuned the settings to match |
+
+ISE also traces and exports layers, reads `.ses` files, converts coordinates and removes ghost echoes. This viewer doesn't.
+
+## Which version made a figure
+
+Captions, CSV files and workspaces carry a version, such as `a1b4e825`. In a copy of this repository, `git log -S<version> -- index.html` finds the code it came from. Files from `sbp-raw` carry its version number only, so note the commit if you need to rebuild it.
+
 ## Known limits
 
-- The `.raw` layout was worked out from files of two systems. It isn't from Innomar.
-- Nothing corrects for roll, pitch or the width of the beam. Edges of steep objects spread out.
+- Distance along a section is measured on the GPS antenna's track, even with the transducer's offset set. Where the boat turns, the transducer travels a little more or less. On the example's curved lines the difference reaches about 6%. The CSV gives the straight-line length between the two ends, with the offset applied.
+- We worked out the `.raw` layout from files of two systems, an Innomar smart and an SES-2000 quattro. Innomar hasn't confirmed it.
+- Some files hold their text fields in a second order. We take their positions and heights as already corrected, because that was so in the one survey we have, from the quattro. Its positions were corrected after the survey. If yours weren't, depths will be out by the height in the file. Check the bed against a known depth.
+- We have only tried short, single-frequency pulses. Chirp (LFM) pulses aren't compressed here, so layers would look thick and depths could be out. The reader doesn't notice which kind a file has.
+- A file that alternates between low frequencies can't be opened.
+- In water shallower than about 2 m the outgoing pulse can hide the bed. A pick under 70 cm, or within 30 cm of where recording starts, gets a warning. Look at a section first.
+- Recording gain isn't known here. If it was changed between lines, their strengths can't be compared.
+- Nothing corrects for heave, roll, pitch or the width of the beam, unless the file holds corrected heights. Motion sensor data isn't read. Edges of steep objects spread out.
 - Echoes aren't migrated, so a small buried object shows as an arch.
-- The zero of depth is four samples into the record for every system, as in ISE's exports of ours. Pulse length isn't considered.
+- The zero of depth is four samples into the record, as in ISE's exports of ours. In files with corrected heights it is the first sample. Pulse length and sample rate aren't considered, though both could change it.
 - Gaps are filled at a level depth. On a 20% slope with lines 1 m apart, a filled layer can be 10 cm out halfway between them.
 - The first second of a line can be up to a second's travel out of place, as the first GPS fix is older than the first ping.
 - Echoes that hit the top of the scale were stronger than they read. `sbp-raw check` counts them.

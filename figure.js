@@ -20,7 +20,7 @@ export function reference(s, from, to) {
 
 /** s: image {img, cols, rows, dz, skip, gaps, a, b} covering a to b metres, with zero depth `skip` rows down. 0 means nothing was recorded there. `gaps` is for sections cut from a volume, which are full of such places. On a line they are stretches with no pings, and show in grey. o.even uses one scale along and down. o.fixed keeps the report's 15 colours at the strengths they had there. o: what to show, o.a to o.b metres and o.from to o.to deep. o.show turns off the compass ends, scale bar or depth lines. */
 /** Where the text of a measurement goes, as x, y, width and height. */
-function rulerBox(g, k, a, b, text, by = [0, 0], [l, r, low = Infinity] = [0, g.canvas.width]) {
+export function rulerBox(g, k, a, b, text, by = [0, 0], [l, r, low = Infinity] = [0, g.canvas.width]) {
   const was = g.font; g.font = `600 ${12 * k}px system-ui, sans-serif`; const w = g.measureText(text).width + 14 * k; g.font = was;
   const on = v => Math.max(l, Math.min(r, v + by[0])), x = Math.max(l + w / 2 + 6 * k, Math.min(r - w / 2 - 6 * k, (on(a[0]) + on(b[0])) / 2)), below = by[1] > 0 && by[1] + Math.max(a[1], b[1]) + 29 * k <= low, y = by[1] + (below ? Math.max(a[1], b[1]) + 18 * k : Math.min(a[1], b[1]) - 18 * k);
   return [x - w / 2, (below ? y : Math.max(20 * k, y)) - 11 * k, w, 22 * k];
@@ -71,7 +71,7 @@ export function drawSection(cv, s, o) {
   // Marks that belong to another line or to the 3D, and only pass close by, are drawn dashed.
   const near = o.near || [], DASH = [4 * k, 3 * k];
   const spans = [...near.filter(q => q.a && Math.min(q.a.d, q.b.d) >= o.from && Math.max(q.a.d, q.b.d) <= o.to), ...(o.measures || [])].filter(({ a, b, by }) => Math.max(a.m, b.m) + (by?.m || 0) >= o.a && Math.min(a.m, b.m) + (by?.m || 0) <= o.b).map(q => {
-    const { a, b, by } = q, at = [[frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], q.of ? q.text : measured(q), by && [frame.x(by.m) - frame.x(0), frame.y(by.d) - frame.y(0)], [pad.l, pad.l + w, pad.t + h]], [u, v, , [mx, my] = [0, 0]] = at;
+    const { a, b, by } = q, at = [[frame.x(a.m), frame.y(a.d)], [frame.x(b.m), frame.y(b.d)], q.of ? q.text : measured(q, o.straight?.(q)), by && [frame.x(by.m) - frame.x(0), frame.y(by.d) - frame.y(0)], [pad.l, pad.l + w, pad.t + h]], [u, v, , [mx, my] = [0, 0]] = at;
     put.push(rulerBox(g, k, ...at), [Math.min(u[0], v[0]) + mx, Math.min(u[1], v[1]) + my - 5 * k, Math.abs(u[0] - v[0]), Math.abs(u[1] - v[1]) + 10 * k]); return { q, at };
   });
   const inside = (v, a, b) => Math.max(a, Math.min(Math.max(a, b), v)), seen = [...(o.labels || []), ...near.filter(q => !q.a)].filter(l => l.d >= o.from && l.d <= o.to && l.m >= o.a && l.m <= o.b), broad = l => g.measureText(l.text).width + 14 * k;
@@ -120,10 +120,12 @@ export function drawSection(cv, s, o) {
 export { nice, metres };
 
 /** What a measurement on a section says. */
-export function measured({ a, b, text }) { const m = Math.abs(b.m - a.m), d = Math.abs(b.d - a.d), size = [(m >= 0.005 || d < 0.005) && `${m.toFixed(2)} m along`, d >= 0.005 && `${d.toFixed(2)} m vertical`].filter(Boolean).join(', '); return text ? `${text}, ${size}` : size; }
+/** `straight` is how far apart the ends are, left out where that is much the same as along the track. */
+export function measured({ a, b, text }, straight) { const m = Math.abs(b.m - a.m), d = Math.abs(b.d - a.d), size = [(m >= 0.005 || d < 0.005) && `${m.toFixed(2)} m along${straight < m * 0.98 ? ` the track (${straight.toFixed(2)} m straight)` : ''}`, d >= 0.005 && `${d.toFixed(2)} m vertical`].filter(Boolean).join(', '); return text ? `${text}, ${size}` : size; }
 /** A measured line with its length. `by` moves it off the points it measures, with thin lines back to them. Returns the box of its text. */
-export function ruler(g, k, a, b, text, by, within, dash) {
-  const [p, q] = [a, b], box = rulerBox(g, k, a, b, text, by, within);
+/** `spot` puts the middle of its text somewhere of its own, with a line back to it. */
+export function ruler(g, k, a, b, text, by, within, dash, spot) {
+  const [p, q] = [a, b], box = rulerBox(g, k, a, b, text, by, within); if (spot) { box[0] = spot[0] - box[2] / 2; box[1] = spot[1] - box[3] / 2; const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (Math.hypot(spot[0] - m[0], spot[1] - m[1]) > 40 * k) for (const [c, t] of [['#fff', 3], ['#17202a', 1.2]]) { g.strokeStyle = c; g.lineWidth = t * k; g.beginPath(); g.moveTo(...m); g.lineTo(...spot); g.stroke(); } }
   if (by) { a = [a[0] + by[0], a[1] + by[1]]; b = [b[0] + by[0], b[1] + by[1]]; g.setLineDash([3 * k, 3 * k]); for (const [c, t] of [['#fff', 3], ['#17202a', 1.2]]) { g.strokeStyle = c; g.lineWidth = t * k; g.beginPath(); for (const [u, v] of [[p, a], [q, b]]) { g.moveTo(...u); g.lineTo(...v); } g.stroke(); } g.setLineDash([]); }
   for (const [c, t] of [['#fff', 5], ['#17202a', 2]]) { g.strokeStyle = c; g.lineWidth = t * k; if (dash && t === 2) g.setLineDash(dash); g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.setLineDash([]); }
   for (const q of [a, b]) { g.beginPath(); g.arc(...q, 4 * k, 0, 7); g.fillStyle = '#fff'; g.fill(); g.stroke(); }

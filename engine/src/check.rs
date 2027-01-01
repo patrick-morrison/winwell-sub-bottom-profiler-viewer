@@ -1,6 +1,6 @@
 //! `check` measures a survey, to show what needs correcting. `score` tells whether a filter brings out more that is real.
 use crate::{find, read_all};
-use sbp_raw::{bed::{self, Trace}, filter::Filters, raw::{self, RawFile}};
+use sbp_raw::{bed::{self, Trace}, filter::Filters, raw::{self, RawFile}, volume};
 use std::{collections::{BTreeMap, HashMap}, fs, thread};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -59,7 +59,7 @@ pub fn apart(group: &[usize], files: &[RawFile]) -> Vec<String> {
 fn sea(path: &str) -> Res<HashMap<(i32, i32), f64>> {
     let mut m: HashMap<(i32, i32), (f64, f64)> = HashMap::new();
     for l in fs::read_to_string(path)?.lines() {
-        let p: Vec<f64> = l.split(|c: char| c.is_whitespace() || c == ',' || c == ';').filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
+        let p: Vec<f64> = volume::cells(l).into_iter().map_while(|v| v).collect();
         if p.len() < 3 { continue; }
         let s = m.entry(((p[0] / bed::SQUARE).round() as i32, (p[1] / bed::SQUARE).round() as i32)).or_default(); s.0 += p[2].abs(); s.1 += 1.0;
     }
@@ -94,7 +94,7 @@ pub fn check(a: &[String]) -> Res<()> {
     println!("FILES\n  {} files, {pings} pings, {} samples each, {} mm apart", files.len(), kinds(&|f| f.samples.to_string()), kinds(&|f| format!("{:.1}", f.dz() * 1000.0)));
     println!("  low channel {} kHz, high {} kHz, sound speed {} m/s, recording starts {} m below the transducer", kinds(&|f| (f.lf_hz as f64 / 1000.0).to_string()), kinds(&|f| (f.hf_hz as f64 / 1000.0).to_string()), kinds(&|f| f.sound_speed.to_string()), kinds(&|f| f.start.to_string()));
     let corrected = files.iter().all(|f| f.corrected);
-    if corrected { println!("  positions and heights corrected for every ping"); } else { println!("  positions from GPS, {:.0}% RTK fixed", fixed * 100.0); }
+    if corrected { println!("  positions and heights taken to be corrected, going by the order of the fields. Each ping's height, {:.2} m in the middle, is off its depths. Check the bed against a known depth", mid(&mut files.iter().flat_map(|f| &f.pings).map(|p| p.height).filter(|h| h.is_finite()).collect::<Vec<_>>())); } else { println!("  positions from GPS, {:.0}% RTK fixed", fixed * 100.0); }
 
     let plain = Filters { median: 3, ..Default::default() };
     let e = each(&n, |i| plain.apply(&files[*i], false));
@@ -104,7 +104,10 @@ pub fn check(a: &[String]) -> Res<()> {
     let ends: Vec<f64> = n.iter().map(|i| deep(*i, files[*i].samples as f64)).collect();
     println!("\nBED\n  {:.2} m deep in the middle, {:.2} to {:.2} m over most of the survey. Recordings end at {:.1} m", share(&mut all, 0.5), share(&mut all, 0.02), share(&mut all, 0.98), ends.iter().cloned().fold(0.0, f64::max));
     let pulse = n.iter().map(|i| if beds[*i].0 > 0 { deep(*i, beds[*i].0 as f64) } else { 0.0 }).fold(0.0, f64::max);
-    if pulse > 0.0 { println!("  the outgoing pulse rings on to {pulse:.1} m. Show nothing above that"); }
+    if pulse > 0.0 { println!("  strong echoes close to the transducer reach {pulse:.1} m on the worst line. Trust nothing above that"); }
+
+    let near: Vec<&str> = n.iter().filter(|i| !files[**i].corrected && mid(&mut beds[**i].1.iter().map(|b| deep(**i, *b as f64)).collect::<Vec<_>>()) < bed::close(&files[**i])).map(|i| files[*i].name.as_str()).collect();
+    if !near.is_empty() { println!("  very close to the transducer, or to where recording starts, on these. That may be the outgoing pulse and not the bed. Look at a section:\n    {}", near.join(", ")); }
 
     let odd: Vec<String> = n.iter().filter_map(|i| { let b: Vec<f64> = beds[*i].1.iter().map(|b| deep(*i, *b as f64)).collect(); let m = mid(&mut b.clone()); let k = b.iter().filter(|v| (**v - m).abs() > 0.6).count(); (k * 100 > b.len()).then(|| format!("{} ({:.0}%)", files[*i].name, 100.0 * k as f64 / b.len() as f64)) }).collect();
     if !odd.is_empty() { println!("  over 60 cm from the line's own middle on these, so look at them. It may be a slope, a wreck, fish or a wrong pick:\n    {}", odd.join(", ")); }
@@ -113,7 +116,7 @@ pub fn check(a: &[String]) -> Res<()> {
     let trace = |i: usize, b: &[f32], t: &Track| bed::trace(&files[i], t, b);
     let sea = seafile.map(|p| sea(&p)).transpose()?;
     println!("\nANTENNA OFFSET (--ahead, --right)");
-    if corrected { println!("  not needed, as positions are already corrected"); } else {
+    if corrected { println!("  not used, as positions are taken to be corrected already"); } else {
         let mut tried = false;
         for by_sea in [true, false] {
             if by_sea && sea.is_none() { continue; }

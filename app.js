@@ -2,7 +2,8 @@ import { drawSection, measured, reference, relief, heights, strength, metres } f
 import { palettes, colour, onBlack } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
 import { methods, caption } from './methods.js';
-import { makeSaver, recipeIn } from './save.js';
+import { makeSaver } from './save.js';
+import { recipeIn } from './png.js';
 import { makeLabels, press, soon as atFrame } from './labels.js';
 import { phone, pinch, makePhone } from './phone.js';
 import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
@@ -52,9 +53,11 @@ let now = null, frame = null, home = null, tool = '', draft = null;
 let map = null, fit = null, crossMap = null, spans = [], tapes = [];
 let sea = false, seaMap = null, lift = 0, seaWay = null; // how positive numbers in the multibeam are read, and whether the bed bears that out
 let volume = null, site = null, wantBuild = false, stock = null, example = '', saved = null, listed = null;
+/** The stamp on the page's files. `git log -S<version> -- index.html` finds the commit it came from. */
+const VERSION = new URL(import.meta.url).searchParams.get('v') || 'unstamped', today = () => { const t = new Date(); return [t.getFullYear(), t.getMonth() + 1, t.getDate()].map(v => String(v).padStart(2, '0')).join('-'); };
 const siteName = () => $('site').value.trim() || 'Site';
 /** Import settings. 0 leaves it to the file. */
-const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0, ahead: 0, right: 0, level: 0 }, LIMITS = { level: [0, 1], ahead: [-20, 20], right: [-20, 20], sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.1, 1], cell: [0.05, 5] };
+const START = { sound: 0, low: 5, high: 15, pick: 40, unit: 0, cell: 0, ahead: 0, right: 0, level: 0 }, LIMITS = { level: [0, 1], ahead: [-20, 20], right: [-20, 20], sound: [1300, 1700], low: [1, 30], high: [2, 35], pick: [5, 95], unit: [0.01, 1], cell: [0.05, 5] };
 let tuned = { ...START };
 /** What files open with. An example brings its own distance from the antenna to the transducer, and how much deeper each line lies. */
 const base = () => ({ ...START, ...(stock?.offset && { ahead: stock.offset[0], right: stock.offset[1] }), ...(stock?.matched && { level: 1 }) });
@@ -106,19 +109,21 @@ const takeFiles = attempt(async list => {
     if (x) await [...$('examples').children].find(b => b.textContent === x.name).onclick(); else if (lines.length) await settle(); return;
   }
   const whole = new Set(list.filter(f => /\.raw$/i.test(f.name)).map(f => stem(f.name))); // a packed copy beside its .raw is the same line
-  const raw = list.filter(f => /\.raw$/i.test(f.name) || /\.sbpk$/i.test(f.name) && !whole.has(stem(f.name))).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
+  const ignored = [], raw = list.filter(f => /\.raw$/i.test(f.name) || /\.sbpk$/i.test(f.name) && !whole.has(stem(f.name))).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
   const other = list.filter(f => /\.sbpv$/i.test(f.name)).slice(0, 1), ascii = []; let seaFile = null;
   // Four numbers a row is a sub-bottom export; three is multibeam.
   for (const f of text) {
-    const rows = (await f.slice(0, 4000).text()).split('\n').slice(0, -1).map(l => l.trim().split(/[\s,;]+/)).filter(p => p.length > 2 && p.every(q => q !== '' && Number.isFinite(+q)));
-    if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) ascii.push(f); else seaFile ||= f; }
+    const rows = (await f.slice(0, 4000).text()).split('\n').slice(0, -1).map(cells).filter(p => p.length > 2 && p.every(q => q !== '' && Number.isFinite(+q)));
+    if (rows.length) { if (rows[0].length >= 4 && !/\.pts$/i.test(f.name)) ascii.push(f); else if (seaFile) ignored.push(f); else seaFile = f; } else ignored.push(f);
   }
   if (!other.length) other.push(...ascii);
+  skipped = ignored.length ? `${ignored.map(f => f.name).join(', ')} ${ignored.length > 1 ? 'were' : 'was'} left out, with no rows of numbers that fit here` : '';
   if (!raw.length && !other.length && !seaFile) throw new Error('No .raw or X Y Z text files there');
   desk?.mayAdd?.();
   if (raw.length) await addRaw(raw);
   if (seaFile) await addSea(seaFile);
   if (other.length) await openVolume(other, (other.length > 1 ? other[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '') : other[0].name).replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
+  if (skipped && !raw.length) say(skipped, true);
   if (lines.length) await settle();
 });
 async function addSea(file) {
@@ -145,8 +150,10 @@ function makeLine(id, name, file, m) {
   if (m.corrected && a) { const to = utm(Math.floor((a[1] + 180) / 6) + 1, a[2] < 0); m.fixes = m.fixes.map(f => [f[0], ...to(f[3], f[4]), f[3], f[4]]); }
   const l = { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 }; l.own = { path, fixes: l.fixes }; l.datum = l.zero; l.born = { dz: l.dz, zero: l.zero }; l.known = m.lower; l.lower = 0; seat(l); return l;
 }
+let skipped = ''; // text files that came with a survey and were no use
 let unread = ''; // files that could not be read, said again once the first 3D is built
-async function addRaw(raw) {
+async function addRaw(given) {
+  const raw = given.filter((f, i) => given.findIndex(q => q.name === f.name) === i);
   if (!lines.length || isCut()) await tune(saved?.import || desk?.import);
   if (isCut()) { lines.length = 0; figures = []; now = home = owed = null; document.body.classList.remove('cuts'); }
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
@@ -164,6 +171,8 @@ async function addRaw(raw) {
   if (tuned.level) await rematch();
   if ($('site').value === 'Site name') $('site').value = stem(lines[0].name).replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
   unread = bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '';
+  const odd = (k, w) => { const l = lines.filter(l => l[k]); return l.length ? `${l.length === 1 ? `Run ${l[0].run}` : `${l.length} files`} ${w}` : ''; };
+  unread = [unread, skipped, odd('partial', 'ended partway through a ping, so may be cut short'), odd('no_height', 'had pings with no height, where the boat\'s motion stays in')].filter(Boolean).join('. ');
   openLines(); offerHow(); say(unread, unread);
   await drawMap(); await gridSea(); await settle(); wantBuild = true; pump();
 }
@@ -237,6 +246,7 @@ let local = false, toLL = null, volumeFiles = [];
 const deepest = l => (l.samples - l.zero) * l.dz;
 const georef = (e, n) => [0, ...toLL(e, n), e, n];
 const corners = () => { const [w, s, e, n] = volume.info.area; return [[w, s], [e, s], [w, n], [e, n]].map(q => georef(...q)); };
+const cells = l => (!l.includes('.') && /[;\s]/.test(l.trim()) ? l.replace(/(\d),(?=\d)/g, '$1.') : l).trim().split(/[\s,;]+/); // as in worker.js
 /** The files do not say which UTM zone they are in. Coordinates too small for UTM are drawn without a photo. */
 function setZone() {
   const [e, n] = volume.info.area, [z, h] = $('zone').value.split(' '); local = !(e >= 1e5 && e < 1e6 && n >= 1e4 && n < 1e7);
@@ -247,6 +257,7 @@ function ownZone() {
   const f = lines.find(l => !l.cut)?.own.fixes[0]; if (!f) return ''; const z = Math.floor((f[1] + 180) / 6) + 1, south = f[2] < 0;
   const k = [z, z - 1, z + 1].find(k => { const [lon, lat] = utm(k, south)(f[3], f[4]); return Math.abs(lon - f[1]) < 1e-4 && Math.abs(lat - f[2]) < 1e-4; }); return k ? `${k} ${south ? 'S' : 'N'}` : '';
 }
+const zoneFrom = () => lines.length && !isCut() ? 'worked out from the files' : 'chosen in the viewer';
 const zoneNow = () => lines.length && !isCut() ? ownZone() : local ? '' : $('zone').value;
 function rezone() { setZone(); for (const l of lines) l.fixes = l.path.map(p => georef(p[1], p[2])); fitCoordinates(); }
 $('zone').append(...['S', 'N'].flatMap(h => Array.from({ length: 60 }, (_, i) => new Option(`${i + 1} ${h}`)))); $('zone').value = '50 S';
@@ -335,10 +346,12 @@ function hidden(ref) { const g = volume?.info.log || stock?.log; return g ? cutA
 function heading(l, { a, b }) { const p = place(l, Math.max(0, a)), q = place(l, Math.min(l.length, b)); return Math.hypot(q[0] - p[0], q[1] - p[1]) < 1 ? l.bearing : Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI; }
 /** Where each label on screen sits from its point, so they hold still as a view slides. */
 const settled = new WeakMap();
+/** How far apart the ends of a measurement are over the ground. */
+const straight = (l, q) => { const [a, b] = [place(l, q.a.m), place(l, q.b.m)]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
 function options(l, scale, bare) {
   const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
   if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
-  return { ...r, scale, bare, bearing: heading(l, r), ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: l.labels.filter(q => !changing(l, q)).concat(typing?.l === l && typing.text.trim() && !bare ? [typing] : []), near: bare ? [] : [...($('l-near').checked ? nearby(l) : []), ...drafts().filter(t => t.l === l && t.text)], active: draft || grab?.key, last: bare ? null : settled, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}`, axis: `Depth${depthFrom(l) && ` below ${depthFrom(l)}`}` };
+  return { ...r, scale, bare, bearing: heading(l, r), ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: (bare || $('l-show').value !== 'none' ? l.labels : []).filter(q => !q.hide && !changing(l, q)).concat(typing?.l === l && typing.text.trim() && !bare ? [typing] : []), near: bare ? [] : [...($('l-show').value === 'all' ? nearby(l) : []), ...drafts().filter(t => t.l === l && t.text)], active: draft || grab?.key, last: bare ? null : settled, measures: [...(bare || $('l-show').value !== 'none' ? l.measures : []).filter(q => !q.hide), ...(draft && l === now ? [draft] : [])], straight: q => straight(l, q), seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}`, axis: `Depth${depthFrom(l) && ` below ${depthFrom(l)}`}` };
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
@@ -349,7 +362,7 @@ const paint = frameOnce(() => {
     const [x, y, u, v] = t.box.map(q => q / k), top = draft.by?.d > 0 ? y + v + 5 : y - 30, fits = top > 2 && top < c.clientHeight - 28; $('keep').style.left = `${fits ? x + u / 2 : x + u + 90 < c.clientWidth ? x + u + 44 : x - 44}px`; $('keep').style.top = `${fits ? top : y - 1}px`; }
 });
 new ResizeObserver(paint).observe($('secbox'));
-for (const id of ['palette', 'gain', 'l-sea', 'l-near', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
+for (const id of ['palette', 'gain', 'l-sea', 'l-show', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
 for (const id of ['from', 'to']) $(id).addEventListener('input', () => {
   if (!home || $('from').value === '' || $('to').value === '' || val('to') < val('from') + 0.1) return;
   const r = range(), put = (k, i) => { if (Math.abs(val(k) - r[k]) < 0.006) return; if (now.crop) now.crop[k] = val(k); else home[i] = val(k); }; put('from', 0); put('to', 1); paint(); showFence();
@@ -373,7 +386,7 @@ const nameWay = () => { if (['f-water', 'f-multi', 'f-swell', 'f-gain'].some(k =
 for (const k of STEPS) $(k).addEventListener('input', nameWay);
 for (const e of $('parts').querySelectorAll('[id^=f-],#hf')) {
   const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : +e.value ? `${e.value}${{ 'f-agc': ' m', 'f-multi': '%', 'f-swell': ' s', 'f-gain': ' dB' }[e.id] || '×'}` : 'off'; };
-  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') for (const k of LOW) $(k).disabled = !!val('hf'); if (view() !== 'site') pump(); if (lines.length) soon(); detail(); });
+  tell(); e.addEventListener('input', () => { tell(); if (e.id === 'hf') { for (const k of LOW) $(k).disabled = !!val('hf'); if ($('status').classList.contains('bad')) say(''); } if (view() !== 'site') pump(); if (lines.length) soon(); detail(); });
 }
 addEventListener('pointerdown', e => { if (!$('filters').contains(e.target)) $('filters').open = false; });
 
@@ -426,7 +439,7 @@ function zoomAt(p, k) {
 }
 const middle = q => q.a ? { m: (q.a.m + q.b.m) / 2, d: (q.a.d + q.b.d) / 2 } : q;
 // A new measurement is temporary. It goes when you measure again, press Escape or change line, unless it is kept.
-$('k-keep').onclick = () => { if (draft) { if ($('f-rise').checked && kind() === 'raw' && Math.abs(draft.a.d - draft.b.d) > 0.02) say('Sharpen layers is on, so this is not a true thickness. Turn it off to measure one.'); now.measures.push(draft); } draft = null; marks(); paint(); };
+$('k-keep').onclick = () => { if (draft) { if ($('f-rise').checked && kind() === 'raw' && Math.abs(draft.a.d - draft.b.d) > 0.02) say('Sharpen layers is on, so this is not a true thickness. Turn it off to measure one.'); now.measures.push(draft); reveal(); } draft = null; marks(); paint(); };
 $('k-drop').onclick = () => { draft = null; paint(); };
 /** A measurement started from the menu: it follows the pointer until the next click. */
 let anchor = null;
@@ -481,7 +494,7 @@ $('sec').addEventListener('wheel', e => {
 $('sec').onclick = e => {
   const p = under(e); if (tool !== 'label' || !p || $('secbox').querySelector(':scope>input')) return;
   const i = document.createElement('input'), l = now; i.placeholder = 'Label, then Enter'; i.setAttribute('aria-label', 'Label text'); i.style.left = `${Math.min(p.x, $('sec').clientWidth - 180)}px`; i.style.top = `${p.y}px`; $('secbox').append(i); i.focus();
-  let done = false; i.oninput = () => typed({ l, m: p.m, d: p.d, text: i.value }); const end = keep => { if (done) return; done = true; typed(null); if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
+  let done = false; i.oninput = () => typed({ l, m: p.m, d: p.d, text: i.value }); const end = keep => { if (done) return; done = true; typed(null); if (keep && i.value.trim()) reveal(); if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
   i.onkeydown = k => { if (k.key === 'Enter') end(true); if (k.key === 'Escape') end(false); }; i.onblur = () => end(true);
 };
 
@@ -495,17 +508,19 @@ press($('sec'), e => itemAt(e) || itemAt(e, true) || under(e), (k, e) => {
   from = grab = pan = null; const q = itemAt(e), by = !q && itemAt(e, true); if (by) return labelMenu(by.key.of, e, by.key);
   const on = q?.key === draft ? null : q?.key, p = on ? middle(on) : under(e); if (p) openMenu(e, now, p, on);
 }, () => !tool && !anchor && !carried);
+/** Hides one label or measurement everywhere, or shows it again. It stays in the list and in exports. */
+function setHide(q, hide) { if (hide) q.hide = true; else delete q.hide; if (spans.includes(q) && map?.getSource('rule')) paintRules(); if (tapes.includes(q)) showTapes(); paint(); showNames(); showSide(); }
 const dropMark = (l, q) => { canUndo(l, q.a ? 'Measurement removed' : 'Label removed'); l.labels = l.labels.filter(k => k !== q); l.measures = l.measures.filter(k => k !== q); marks(); paint(); };
 /** The menu for a point on a line, or for the label or measurement there. */
 /** `from` is a place in the 3D that the point came from, with its own heading and choices: { title, at, d, more }. A tape in the 3D is on no line. */
 function openMenu(e, l, { m, d }, item, from) {
   shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
-  let at = [0, 0, NaN, NaN]; const p = { m, d }, menu = $('menu'), form = $('m-form'), text = $('m-text'), ruled = !!item?.a, here = view() === 'lines' && l === now;
+  let at = [0, 0, NaN, NaN]; const p = { m, d }, menu = $('menu'), form = $('m-form'), text = $('m-text'), flat = spans.includes(item), ruled = !!item?.a || flat, here = view() === 'lines' && l === now;
   const type = () => { form.hidden = false; $('m-add').hidden = true; text.focus(); text.select(); };
-  form.hidden = !item; $('m-add').hidden = !!item || !l; $('m-who').hidden = !from; $('m-who').textContent = from?.title || ''; $('m-from').replaceChildren(...(from?.more || []).map(([t, go]) => Object.assign(document.createElement('button'), { type: 'button', textContent: t, onclick: () => { shut?.(true); go(); } }))); $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item; $('m-point').hidden = !here || !item || ruled;
+  form.hidden = !item; $('m-add').hidden = !!item || !l; $('m-who').hidden = !from; $('m-who').textContent = from?.title || ''; $('m-from').replaceChildren(...(from?.more || []).map(([t, go]) => Object.assign(document.createElement('button'), { type: 'button', textContent: t, onclick: () => { shut?.(true); go(); } }))); $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-hide').hidden = !item; $('m-hide').textContent = `${item?.hide ? 'Show' : 'Hide'} ${ruled ? 'measurement' : 'label'}`; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item; $('m-point').hidden = !here || !item || ruled;
   text.value = item?.text || ''; text.placeholder = ruled ? 'Name it' : 'Label'; $('m-place').hidden = ruled;
   const where = () => {
-    at = from || !l ? inSpace(from?.at || mid3(shownTape(item))) : place(l, p.m); const [east, north, lon, lat] = at; $('m-deep').textContent = item && !l ? `${p.d.toFixed(2)} m deep` : !l ? `${(from?.d ?? p.d).toFixed(2)} m deep. No line within ${NEAR} m to put a label on.` : from && !item ? `${from.d.toFixed(2)} m deep${bedSays(east, north, from.d)}. A label goes on ${called(l)}, ${metres(from.far)} away.` : `${p.d.toFixed(2)} m deep${bedSays(east, north, p.d, l)}, ${p.m.toFixed(1)} m along`;
+    if (flat) { $('m-deep').textContent = `${ruleText(item)}, on the map`; return; } at = from || !l ? inSpace(from?.at || mid3(shownTape(item))) : place(l, p.m); const [east, north, lon, lat] = at, under = l && depthFrom(l) ? ` below the ${depthFrom(l)}` : ' deep', zone = zoneNow(); $('m-deep').textContent = item && !l ? `${p.d.toFixed(2)} m deep` : !l ? `${(from?.d ?? p.d).toFixed(2)} m deep. No line within ${NEAR} m to put a label on.` : from && !item ? `${from.d.toFixed(2)} m deep${bedSays(east, north, from.d)}. A label goes on ${called(l)}, ${metres(from.far)} away.` : `${p.d.toFixed(2)} m${under}${bedSays(east, north, p.d, l)}, ${p.m.toFixed(1)} m along`; $('m-grid').textContent = zone ? `UTM zone ${zone}, datum not given in the file${ours() && l ? '. This is where the GPS antenna was' : ''}` : '';
     $('m-ll').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`; $('m-en').textContent = `${east.toFixed(1)}, ${north.toFixed(1)}`;
   };
   where(); // A place that moves, such as a fingertip, takes what is being typed along with it, until Enter.
@@ -513,9 +528,10 @@ function openMenu(e, l, { m, d }, item, from) {
   menu.hidden = false;
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; if (item) type(); else menu.focus();
   const draft = () => !from && l && !ruled && typed({ l, m: p.m, d: p.d, text: text.value }); text.oninput = draft;
-  shut = keep => { shut = null; menu.hidden = true; if (typing) typed(null); const t = text.value.trim(); if (!keep || form.hidden) return; if (ruled) { if (t) item.text = t; else delete item.text; } else if (!t) return; else if (item) item.text = t; else if (l) l.labels.push({ ...p, text: t }); marks(); paint(); showNames(); };
+  shut = keep => { shut = null; menu.hidden = true; if (typing) typed(null); const t = text.value.trim(); if (!keep || form.hidden) return; if (ruled) { if (t) item.text = t; else delete item.text; } else if (!t) return; else if (item) item.text = t; else if (l) { reveal(); l.labels.push({ ...p, text: t }); } if (flat) paintRules(); marks(); paint(); showNames(); };
   $('m-add').onclick = type; form.onsubmit = k => { k.preventDefault(); if (item || l) shut?.(true); };
-  $('m-remove').onclick = () => { shut?.(false); l ? dropMark(l, item) : dropTape(item); };
+  $('m-remove').onclick = () => { shut?.(false); l ? dropMark(l, item) : flat ? dropSpan(item) : dropTape(item); };
+  $('m-hide').onclick = () => { shut?.(true); const hide = !item.hide; setHide(item, hide); if (hide) offerUndo(`${ruled ? 'Measurement' : 'Label'} hidden`, () => setHide(item, false)); };
   // Typing with the menu open starts a label.
   menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (form.hidden && k.key.length === 1 && k.key !== ' ' && !k.ctrlKey && !k.metaKey && !k.altKey) type(); };
   $('m-point').onclick = () => { shut?.(true); carry(item); };
@@ -529,7 +545,7 @@ const lineOf = q => lines.find(l => l.labels.includes(q) || l.measures.includes(
 /** The menu of a label or measurement anywhere. `by` is how it shows on the line in view, when it belongs to another or to the 3D. */
 const labelMenu = (q, e, by) => {
   const more = (l, at, d) => by && { title: `On ${l ? called(l) : 'the 3D'}, ${metres(by.far)} from this line`, at, d, more: [l ? ['Go to its line', () => toLabel(q)] : ['Show in 3D', () => go('site')]] };
-  if (tapes.includes(q)) { const [x, y, d] = mid3(shownTape(q)); return openMenu(e, null, { m: 0, d }, q, more(null, [x, y], d)); } const l = lineOf(q); if (l) { const p = middle(q); openMenu(e, l, p, q, more(l, place(l, p.m).slice(0, 2), p.d)); }
+  if (spans.includes(q)) return openMenu(e, null, { m: 0, d: 0 }, q); if (tapes.includes(q)) { const [x, y, d] = mid3(shownTape(q)); return openMenu(e, null, { m: 0, d }, q, more(null, [x, y], d)); } const l = lineOf(q); if (l) { const p = middle(q); openMenu(e, l, p, q, more(l, place(l, p.m).slice(0, 2), p.d)); }
 };
 
 // ---- measurements across the 3D ----
@@ -549,12 +565,15 @@ const echoes = l => l && !l.cut && !l.corrected;
 const depthFrom = l => !l.cut ? l.corrected ? 'height datum' : 'transducer' : '';
 const exact = v => Math.round(v * 1e4) / 1e4, NEAR = 2, CLOSE = 1, mid3 = t => t.a.map((v, i) => (v + t.b[i]) / 2), tapeText = t => `${t.text ? `${t.text}, ` : ''}${metres(Math.hypot(...t.a.map((v, i) => v - t.b[i])))}`;
 const inSpace = ([e, n]) => { const [lon, lat] = fit && !(local && isCut()) ? fit.ll(e, n) : [NaN, NaN]; return [e, n, lon, lat]; };
-function tapesIn(a) { return (Array.isArray(a) ? a : []).filter(t => nums(t?.a, 3) && nums(t?.b, 3)).map(t => ({ a: t.a.map(exact), b: t.b.map(exact), ...(t.text && { text: String(t.text).trim().slice(0, 200) }) })); }
+/** What a label or measurement goes by in a figure, which stays the same when it is renamed or moved. */
+const newId = () => crypto.randomUUID().slice(0, 13), idFor = q => q.id ||= newId(), idOk = v => typeof v === 'string' && /^[\w-]{1,40}$/.test(v) && v, kept1 = q => ({ ...(q.hide === true && { hide: true }), ...(idOk(q.id) && { id: q.id }) });
+function tapesIn(a) { return (Array.isArray(a) ? a : []).filter(t => nums(t?.a, 3) && nums(t?.b, 3)).map(t => ({ a: t.a.map(exact), b: t.b.map(exact), ...(t.text && { text: String(t.text).trim().slice(0, 200) }), ...kept1(t) })); }
 let looseTapes = () => [], looseLabels = () => []; // ones still being made
 /** Tapes are kept in depths at the files' own sound speed, like labels in a workspace, so they move with the echoes when another is set. */
 const deeper = () => tuned.sound && lines[0]?.sound ? tuned.sound / lines[0].sound : 1, atDepth = (t, by) => by === 1 ? t : { ...t, a: [t.a[0], t.a[1], t.a[2] * by], b: [t.b[0], t.b[1], t.b[2] * by] };
 const shownTape = t => tapes.includes(t) ? atDepth(t, deeper()) : t;
-function showTapes() { site?.setTapes(tapes.map(shownTape)); showNames(); showSide(); paint(); }
+const tapesSeen = () => tapes.filter(t => !t.hide).map(shownTape);
+function showTapes() { site?.setTapes(tapesSeen()); showNames(); showSide(); paint(); }
 function dropTape(t) { const at = tapes.indexOf(t); tapes = tapes.filter(q => q !== t); offerUndo('Measurement removed', () => { tapes.splice(at, 0, t); showTapes(); }); showTapes(); }
 /** The spot on a line nearest to a place east and north, and how far off it is. Nothing if that is not under `within`. */
 function beside(l, e, n, within) {
@@ -565,15 +584,15 @@ function through(l, a, b, lo, hi) {
   let best = null; const ux = b[0] - a[0], uy = b[1] - a[1]; for (let i = 1; i < l.path.length; i++) { const [s, x, y] = l.path[i - 1], [t, u, v] = l.path[i], dx = u - x, dy = v - y, c = ux * dy - uy * dx; if (Math.abs(c) < 1e-12) continue; const k = ((x - a[0]) * dy - (y - a[1]) * dx) / c, f = ((x - a[0]) * uy - (y - a[1]) * ux) / c; if (f >= 0 && f <= 1 && k >= lo && k <= hi && !(Math.abs(k - 1) >= Math.abs((best?.k ?? Infinity) - 1))) best = { l, k, m: (s + f * (t - s)) * l.length / l.path.at(-1)[0], d: a[2] + k * (b[2] - a[2]) }; } return best;
 }
 const shades = new WeakMap(); // how each label shows on each line it is close to, kept so it holds still on screen
-/** Labels and measurements from other lines and the 3D that lie within CLOSE of a line, set down where they are nearest to it. One that the line already has by the same name is left out. */
-function nearby(l) {
+/** Labels and measurements from other lines and the 3D that lie within CLOSE of a line, set down where they are nearest to it. One that the line already has by the same name is left out, and so are hidden ones unless `all`. */
+function nearby(l, all) {
   const mine = shades.get(l) || shades.set(l, new Map()).get(l), out = [], show = (of, line, far, v) => { let g = mine.get(of); if (!g) mine.set(of, g = { of }); delete g.text; out.push(Object.assign(g, { line, far }, v)); };
   const both = (q, line, a, b, text) => { const u = beside(l, a[0], a[1], CLOSE), v = u && beside(l, b[0], b[1], CLOSE); if (v) show(q, line, Math.max(u.far, v.far), { a: { m: u.m, d: a[2] }, b: { m: v.m, d: b[2] }, text }); };
   for (const o of lines) if (o !== l && o.on) {
-    for (const q of o.labels) { const [e, n] = place(o, q.m), at = beside(l, e, n, CLOSE); if (at && !l.labels.some(k => k.text === q.text && Math.abs(k.m - at.m) < CLOSE && Math.abs(k.d - q.d) < CLOSE)) show(q, o, at.far, { m: at.m, d: q.d, text: q.text }); }
-    for (const q of o.measures) both(q, o, [...place(o, q.a.m).slice(0, 2), q.a.d], [...place(o, q.b.m).slice(0, 2), q.b.d], measured(q));
+    for (const q of o.labels) { if (q.hide && !all) continue; const [e, n] = place(o, q.m), at = beside(l, e, n, CLOSE); if (at && !l.labels.some(k => !k.hide && k.text === q.text && Math.abs(k.m - at.m) < CLOSE && Math.abs(k.d - q.d) < CLOSE)) show(q, o, at.far, { m: at.m, d: q.d, text: q.text }); }
+    for (const q of o.measures) if (all || !q.hide) both(q, o, [...place(o, q.a.m).slice(0, 2), q.a.d], [...place(o, q.b.m).slice(0, 2), q.b.d], measured(q));
   }
-  for (const t of tapes) { const s = shownTape(t); both(t, null, s.a, s.b, tapeText(s)); } return out;
+  for (const t of tapes) if (all || !t.hide) { const s = shownTape(t); both(t, null, s.a, s.b, tapeText(s)); } return out;
 }
 /** The nearest spot on a line to a place east and north, and how far off it is. Lines in the 3D come first. Nothing if none is within NEAR. */
 function nearLine(e, n) {
@@ -594,16 +613,16 @@ function place(l, m) {
 /** One line as it is on screen, with as many columns as the figure has room for. */
 async function forFigure(k, wide) {
   const l = now; for (let t = 0; !ready(l) && t < 600; t++) await new Promise(r => setTimeout(r, 50)); if (!l.image) throw new Error('This line is not ready yet');
-  const o = { ...options(l, k), measures: l.measures }; let image = sharp(l, o); const cols = Math.min(8000, wide, Math.round(l.pings * (o.b - o.a) / l.length));
+  const o = { ...options(l, k), labels: l.labels, measures: l.measures, near: $('l-show').value === 'all' ? nearby(l, true) : [] }; let image = sharp(l, o); const cols = Math.min(8000, wide, Math.round(l.pings * (o.b - o.a) / l.length));
   if (!l.cut && cols > image.cols * (o.b - o.a) / (image.b - image.a)) image = { cols, rows: l.samples, dz: l.dz, skip: l.zero, a: o.a, b: o.b, img: new Uint8Array(await (pool.find(q => !q.busy) || pool[0]).ask('section', { line: { id: l.id, file: l.file }, filters: filters(), hf: val('hf'), width: cols, a: o.a / l.length, b: o.b / l.length })) };
   return { image, options: o };
 }
 const openSaver = makeSaver({
-  map: () => map, maplibre: () => maplibregl, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, ruleText, spans: () => spans, labels: named, lineLabels: () => now?.labels || [], cropNow: () => now?.crop && { ...now.crop }, shift, zoomAt, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
-  hasPhoto: () => map?.getLayoutProperty('photo', 'visibility') !== 'none', hasSea: () => !!seaMap, photoIn3D: () => !$('g-credit').hidden,
+  map: () => map, maplibre: () => maplibregl, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, spanText, spans: () => spans, labels: k => namedOn(k === 'site' ? 's-show' : 'm-show', true), items: couldShow, idOf: idFor, inSite: keeps => inSite(tapes.filter(keeps), true), ropes: keeps => tapes.filter(keeps).map(shownTape), marked: () => !!now && (now.labels.length > 0 || now.measures.length > 0 || $('l-show').value === 'all'), lineLabels: () => now?.labels || [], cropNow: () => now?.crop && { ...now.crop }, shift, zoomAt, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
+  made: `Winwell sub-bottom profiling viewer ${VERSION}`, hasPhoto: () => map?.getLayoutProperty('photo', 'visibility') !== 'none', hasSea: () => !!seaMap, photoIn3D: () => !$('g-credit').hidden,
   figures: () => figures, listed: () => showSide(), recipe, look, see, line: () => now && stem(now.name), lineName: () => now && { text: called(now), file: stem(now.name) }, lineIn3D: () => sectioned() && $('s-fence').checked, called: k => ({ section: capital(called(now)), map: 'Map', both: `Map and ${called(now)}`, site: '3D view' }[k]),
   kept: `Added to Figures. Save the ${WORK} to keep it.`,
-  caption: (kind, on) => caption(facts(), { kind, ...on, slice: on.slice && map?.getLayer('slice') && val('slice') ? [val('slice'), val('slice') + Math.max(0.1, volume.info.dz)] : null, photo: kind === 'site' ? !$('g-credit').hidden : on.photo && map?.getLayoutProperty('photo', 'visibility') !== 'none', bed: kind === 'site' ? !!volume?.sea && $('s-sea').checked : on.bed && !!seaMap, centre: map && fit ? fit.en(map.getCenter().lng, map.getCenter().lat) : null, site: siteName(), line: now && !(kind === 'site' && !(sectioned() && $('s-fence').checked)) && { ...now, run: called(now), from: place(now, range().a), to: place(now, range().b) }, stretch: val('v-stretch'), version: stamp.replace('?v=', '') }),
+  caption: (kind, on) => caption(facts(), { kind, ...on, slice: on.slice && map?.getLayer('slice') && val('slice') ? [val('slice'), val('slice') + Math.max(0.1, volume.info.dz)] : null, photo: kind === 'site' ? !$('g-credit').hidden : on.photo && map?.getLayoutProperty('photo', 'visibility') !== 'none', bed: kind === 'site' ? !!volume?.sea && $('s-sea').checked : on.bed && !!seaMap, centre: map && fit ? fit.en(map.getCenter().lng, map.getCenter().lat) : null, site: siteName(), line: now && !(kind === 'site' && !(sectioned() && $('s-fence').checked)) && { ...now, run: called(now), from: place(now, range().a), to: place(now, range().b) }, stretch: val('v-stretch'), from: kind === 'site' && site ? site.facing : null, version: VERSION }),
   name: (kind, own) => own ? `${slug(siteName())}_${slug(own)}.png` : `${slug(siteName())}_${{ section: slug(now?.run || ''), map: 'map', both: `map_${slug(now?.run || '')}`, site: '3d' }[kind]}.png`,
 });
 
@@ -611,26 +630,34 @@ $('save-open').onclick = () => openSaver(); $('newfigure').onclick = () => openS
 
 // ---- side panel ---------------------------------------------------------
 // The lines, every label on them and the figures saved so far.
-let sideWas = ''; const seen = new WeakMap(); let count = 0;
+let sideWas = '', sideOn = null; const seen = new WeakMap(); let count = 0;
+const EYE = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 10S4.5 4.5 10 4.5 18.5 10 18.5 10 15.5 15.5 10 15.5 1.5 10 1.5 10Z"/><circle cx="10" cy="10" r="2.6"/><path class="bar" d="M3.5 17 16.5 3"/></svg>';
 /** A number for each thing listed, so a row is made again when its thing is replaced by another that reads the same. */
 const nth = o => { if (!seen.has(o)) seen.set(o, ++count); return seen.get(o); };
-for (const b of all('[data-side]')) b.onclick = () => { for (const q of all('[data-side]')) q.setAttribute('aria-pressed', q === b); $('list').hidden = b.dataset.side !== 'lines'; $('labels').hidden = b.dataset.side !== 'labels'; $('figures').hidden = b.dataset.side !== 'figures'; showSide(); };
+for (const b of all('[data-side]')) b.onclick = () => { for (const q of all('[data-side]')) q.setAttribute('aria-pressed', q === b); $('list').hidden = b.dataset.side !== 'lines'; $('labels').hidden = b.dataset.side !== 'labels'; $('figures').hidden = b.dataset.side !== 'figures'; $('tracks').hidden = b.dataset.side !== 'lines'; showSide(); };
 function showSide() {
-  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q, nth(q)]), tapes, spans, figures.map(f => [f.name, f.kind, f.line, nth(f)])]); if (key === sideWas) return; sideWas = key;
-  const row = (text, small, here, open, remove, menu) => {
+  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q, nth(q)]), tapes, spanKey(), figures.map(f => [f.name, f.kind, f.line, nth(f)])]); if (key === sideWas) return; sideWas = key; const moved = sideOn !== now; sideOn = now;
+  const row = (text, small, here, open, remove, menu, q) => {
     const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('span'), x = document.createElement('button'); s.textContent = small; b.append(text, s); b.onclick = open;
-    x.className = 'x'; x.textContent = '×'; x.title = 'Remove'; x.setAttribute('aria-label', `Remove ${text}`); x.onclick = remove; if (menu) li.oncontextmenu = e => { e.preventDefault(); menu(e); }; li.append(b, x); if (here) { li.setAttribute('aria-current', true); li.title = 'On the line you have open'; } return li;
+    x.className = 'x'; x.textContent = '×'; x.title = 'Remove'; x.setAttribute('aria-label', `Remove ${text}`); x.onclick = remove; if (menu) li.oncontextmenu = e => { e.preventDefault(); menu(e); }; li.append(b, x);
+    if (q) {
+      const o = document.createElement('button'); o.className = 'x eye'; o.innerHTML = EYE; li.classList.toggle('off', !!q.hide); o.title = q.hide ? 'Show' : 'Hide'; o.setAttribute('aria-label', `Show ${text}`); o.setAttribute('aria-pressed', !q.hide);
+      o.onclick = () => { const i = [...li.parentNode.children].indexOf(li); setHide(q, !q.hide); $('labels').querySelectorAll('li')[i]?.querySelector('.eye').focus({ preventScroll: true }); }; x.before(o);
+    }
+    if (here) { li.setAttribute('aria-current', true); li.title = 'On the line you have open'; } return li;
   };
   const runOf = f => { const l = lines.find(l => stem(l.name) === f.line); return l ? `, ${called(l)}` : ''; };
-  const fill = (id, rows) => { const e = $(id); e.querySelector('ul').replaceChildren(...rows); e.querySelector('p').hidden = rows.length > 0; e.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }); };
-  fill('labels', marked.map(({ l, q }) => row(q.text || 'Measurement', `${l.run}, ${q.a ? measured({ ...q, text: '' }) : `${q.d.toFixed(2)} m`}`, l === now, () => toLabel(q), () => dropMark(l, q), e => labelMenu(q, e))).concat(tapes.map(t => row(t.text || 'Measurement', `3D, ${tapeText({ ...shownTape(t), text: '' })}`, false, async () => { await go('site'); }, () => dropTape(t), e => labelMenu(t, e)))).concat(spans.map(r => row('Measurement', `Map, ${ruleText(r)}`, false, async () => { await go('lines'); map?.easeTo({ center: [(r[0][0] + r[1][0]) / 2, (r[0][1] + r[1][1]) / 2] }); }, () => dropSpan(r)))));
+  const fill = (id, rows) => { const e = $(id); e.querySelector('ul').replaceChildren(...rows); e.querySelector('p').hidden = rows.length > 0; if (moved) e.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }); };
+  fill('labels', marked.map(({ l, q }) => row(...sayMark(l, q), l === now, () => toLabel(q), () => dropMark(l, q), e => labelMenu(q, e), q)).concat(tapes.map(t => row(...sayTape(t), false, async () => { await go('site'); }, () => dropTape(t), e => labelMenu(t, e), t))).concat(spans.map(r => row(...saySpan(r), false, async () => { await go('lines'); map?.easeTo({ center: [(r[0][0] + r[1][0]) / 2, (r[0][1] + r[1][1]) / 2] }); }, () => dropSpan(r), e => labelMenu(r, e), r))));
   fill('figures', figures.map(f => row(f.name, { section: 'Section', map: 'Map', both: 'Map and section', site: '3D view' }[f.kind] + runOf(f), !!now && f.line === stem(now.name), () => openSaver(f), () => { figures = figures.filter(k => k !== f); showSide(); })));
   $('labels').querySelector('.row').hidden = !marked.length && !tapes.length && !spans.length; $('labels-geo').disabled = local && isCut(); $('labels-geo').title = $('labels-geo').disabled ? 'These files are on a local grid, so the labels have no place on a map' : 'Points for QGIS and other mapping software';
 }
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['l-even', 'gain', 'palette', 'l-sea', 'l-near', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 's-labels', 'm-labels', 'g-opacity'];
+const KEPT = ['l-even', 'gain', 'palette', 'l-sea', 'l-show', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 's-show', 'm-show', 'g-opacity'];
+/** Which labels to show was once a tick in each view. */
+const modern = o => o && !('l-show' in o) ? { ...o, ...('l-near' in o && { 'l-show': o['l-near'] ? 'all' : 'line' }), ...('m-labels' in o && { 'm-show': o['m-labels'] ? 'all' : 'none' }), ...('s-labels' in o && { 's-show': o['s-labels'] ? 'all' : 'none' }) } : o;
 /** Filters that older workspaces and figures do not mention, which were made without them. */
 const LATER = { 'f-water': '0', 'f-multi': '0', 'f-swell': '0', 'f-gain': '0' };
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
@@ -644,24 +671,37 @@ function look(kind, closer) {
   const c = map.getCenter(), at = fit ? fit.en(c.lng, c.lat) : null;
   return { ...f, line: stem(now.name), crop: now.crop || $('l-even').checked ? { ...range() } : null, map: { ...(at ? { at } : { ll: [c.lng, c.lat] }), zoom: map.getZoom() + closer(), bearing: map.getBearing(), pitch: map.getPitch() } };
 }
+/** A label or measurement in words, for a list, and where it is. */
+const sayMark = (l, q) => [q.text || 'Measurement', `${l.run}, ${q.a ? measured({ ...q, text: '' }, straight(l, q)) : `${q.d.toFixed(2)} m`}`], sayTape = t => [t.text || 'Measurement', `3D, ${tapeText({ ...shownTape(t), text: '' })}`], saySpan = r => [r.text || 'Measurement', `Map, ${ruleText(r)}`];
+/** Every label and measurement a kind of figure could show, hidden ones too, with the ticks in the figure window that show it. */
+function couldShow(kind) {
+  const out = new Map(), add = (q, [text, small], tick) => { const had = out.get(q); if (had) had.ticks.push(tick); else out.set(q, { q, text, small, ticks: [tick] }); };
+  if (now && (kind === 'section' || kind === 'both')) {
+    for (const q of [...now.labels, ...now.measures]) add(q, sayMark(now, q), q.a ? 'save-measures' : 'save-labels');
+    if ($('l-show').value === 'all') for (const q of nearby(now, true)) add(q.of, q.line ? sayMark(q.line, q.of) : sayTape(q.of), q.a ? 'save-measures' : 'save-labels');
+  }
+  if (kind !== 'section') for (const q of namedOn(kind === 'site' ? 's-show' : 'm-show', true)) add(q.key, sayMark(q.l, q.key), 'save-names');
+  if (kind === 'site') for (const t of tapes) add(t, sayTape(t), 'save-names'); else if (kind !== 'section') for (const r of spans) add(r, saySpan(r), 'save-measures');
+  return [...out.values()];
+}
 const marksOf = l => ({ labels: l.labels, measures: l.measures });
 /** Labels and measurements from a file, leaving out any that make no sense. */
 function marksIn(q) {
   const ok = p => p && Number.isFinite(p.m) && Number.isFinite(p.d), words = t => String(t).trim().slice(0, 200);
-  return { labels: (q.labels || []).filter(p => ok(p) && p.text).map(p => ({ ...spotOf(p), text: words(p.text), ...(ok(p.at) && { at: spotOf(p.at) }) })), measures: (q.measures || []).filter(p => ok(p?.a) && ok(p?.b)).map(p => ({ a: spotOf(p.a), b: spotOf(p.b), ...(p.text && { text: words(p.text) }), ...(ok(p.by) && { by: spotOf(p.by) }) })) };
+  return { labels: (q.labels || []).filter(p => ok(p) && p.text).map(p => ({ ...spotOf(p), text: words(p.text), ...(ok(p.at) && { at: spotOf(p.at) }), ...kept1(p) })), measures: (q.measures || []).filter(p => ok(p?.a) && ok(p?.b)).map(p => ({ a: spotOf(p.a), b: spotOf(p.b), ...(p.text && { text: words(p.text) }), ...(ok(p.by) && { by: spotOf(p.by) }), ...kept1(p) })) };
 }
-/** A figure as text to go inside its PNG, with the labels and measurements it shows. A section takes only those lines whose labels show on it, and nothing from the map. */
+/** A figure as text to go inside its PNG, with the labels and measurements it shows. Those unticked in it are left out. A section takes only those lines whose labels show on it, and nothing from the map. */
 function recipe(f) {
-  const from = new Set(f.kind === 'section' && f.settings['l-near'] ? nearby(now).map(q => q.line) : []);
+  const from = new Set(f.kind === 'section' && modern(f.settings)['l-show'] === 'all' ? nearby(now, true).map(q => q.line) : []), on = q => f.picks?.[q.id] !== false;
   const use = lines.filter(l => (l.labels.length || l.measures.length) && (l === now || (f.kind !== 'section' ? l.on : from.has(l))));
-  return JSON.stringify({ figure: f, site: siteName(), example, files: filesOpen(), lines: Object.fromEntries(use.map(l => [stem(l.name), marksOf(l)])), ...(f.kind !== 'section' && f.kind !== 'site' && { map: spans }) });
+  return JSON.stringify({ figure: f, site: siteName(), example, files: filesOpen(), lines: Object.fromEntries(use.map(l => [stem(l.name), { labels: l.labels.filter(on), measures: l.measures.filter(on) }])), ...(f.kind !== 'section' && f.kind !== 'site' && spansOut(spans.filter(on))) });
 }
 /** Puts a saved figure's line, settings and view back on screen. */
 async function see(f, closer) {
   const mine = () => lines.find(l => stem(l.name) === f.line); if (!mine() && f.kind !== 'site') throw new Error(`This figure needs ${f.line}, which is not open`);
   { const t = importOf(f.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (f.off && !isCut()) { const off = new Set(f.off); if (lines.some(l => l.on === off.has(stem(l.name)))) { for (const l of lines) l.on = !off.has(stem(l.name)); crossMap = null; listLines(); paintTracks(); } }
-  const had = settings(); setAll(Object.fromEntries(Object.entries({ ...LATER, 'l-near': false, ...f.settings }).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
+  const had = settings(); setAll(Object.fromEntries(Object.entries({ ...LATER, 'l-show': 'line', ...modern(f.settings) }).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
   if (f.depths) home = [...f.depths]; const l = mine(); if (l) { if (f.kind !== 'site') l.crop = f.crop && { ...f.crop }; pick(l); }
   $('m-sea').checked = f.sea; seaShown(); $('slice').value = f.slice; slice();
   if (f.kind === 'site') { await go('site'); for (let t = 0; !$('busy').hidden && t < 1200; t++) await new Promise(r => setTimeout(r, 50)); if (site && f.eye) site.eye = f.eye; desk?.moved?.(); return; }
@@ -680,28 +720,32 @@ function readFigure(q) {
   if (!q || !['section', 'map', 'both', 'site'].includes(q.kind)) return null; const c = q.crop, m = q.map, e = q.eye;
   return {
     name: text(q.name, 90) || 'Figure', kind: q.kind, w: num(q.w, 4, 60, 17), h: num(q.h, 3, 60, 12), dpi: [150, 300, 600].includes(q.dpi) ? q.dpi : 300, text: num(q.text, 5, 20, 8), title: text(q.title, 120), ticks: Object.fromEntries(Object.entries(q.ticks || {}).map(([k, v]) => [k, !!v])),
-    import: { ...q.import }, settings: { ...q.settings }, depths: nums(q.depths, 2)?.[1] > q.depths?.[0] ? q.depths : null, sea: q.sea !== false, slice: num(q.slice, 0, 2, 0), ...(Array.isArray(q.off) && { off: q.off.map(String) }), ...(q.moved && { moved: readMoved(q.moved) }), ...(Array.isArray(q.only) && { only: q.only.map(t => text(String(t), 200)) }), line: text(q.line, 300),
+    import: { ...q.import }, settings: { ...q.settings }, depths: nums(q.depths, 2)?.[1] > q.depths?.[0] ? q.depths : null, sea: q.sea !== false, slice: num(q.slice, 0, 2, 0), ...(Array.isArray(q.off) && { off: q.off.map(String) }), ...(q.moved && { moved: readMoved(q.moved) }), ...(Array.isArray(q.only) && { only: q.only.map(t => text(String(t), 200)) }), ...(q.picks && typeof q.picks === 'object' && { picks: Object.fromEntries(Object.entries(q.picks).filter(([k]) => idOk(k)).map(([k, v]) => [k, !!v])) }), line: text(q.line, 300),
     crop: c && nums([c.a, c.b, c.from, c.to], 4) && c.b > c.a && c.to > c.from ? { a: c.a, b: c.b, from: c.from, to: c.to } : null,
     map: m && (nums(m.at, 2) || (nums(m.ll, 2) && Math.abs(m.ll[1]) <= 90)) ? { ...(nums(m.at, 2) ? { at: m.at } : { ll: m.ll }), zoom: num(m.zoom, 0, 30, 18), bearing: num(m.bearing, -360, 360, 0), pitch: num(m.pitch, 0, 85, 0) } : null,
     eye: e && nums(e.from, 3) && nums(e.at, 3) ? { set: ['home', 'top', 'side'].includes(e.set) ? e.set : '', from: e.from, at: e.at } : null,
   };
 }
 function workspace() {
-  return { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, ...(tapes.length && { tapes: tapesIn(tapes) }), figures, files: filesOpen(),
+  return { workspace: 1, about: `Made with the Winwell sub-bottom profiling viewer ${VERSION}. Under lines, m is metres along the line and d is metres below where its depths start, usually the transducer. files lists the survey files it belongs to.`, utm_zone: zoneNow(), site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), ...spansOut(), ...(tapes.length && { tapes: tapesIn(tapes) }), figures, files: filesOpen(),
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: { ...owed?.lines, ...Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...(!l.cut && { lower: l.lower, sound: tuned.sound }), ...marksOf(l) }])) } };
 }
 $('savework').onclick = () => {
   if (!now) return; if (desk?.save) return desk.save(); const w = workspace();
-  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); kept = work(); const t = tally(Object.values(w.lines), figures.length); say(`Workspace saved${t && ` with ${t}`}`);
+  download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); kept = work(); const t = tally(Object.values(w.lines), figures.length, tapes.length + spans.length); say(`Workspace saved${t && ` with ${t}`}`);
 };
 // ---- labels and figures dropped back in ----
 let waiting = [];
-/** Adds labels and measurements a line does not have yet. A label already at that point takes the new text. */
-function addMarks(l, labels, measures = []) {
-  const near = (a, b) => Math.abs(a.m - b.m) < 0.011 && Math.abs(a.d - b.d) < 0.011, n = { added: 0, changed: 0, same: 0 };
+/** Adds labels and measurements a line does not have yet. A label already at that point takes the new text. `ids` is told of any that go by another id here. */
+function addMarks(l, labels, measures = [], ids = {}) {
+  const near = (a, b) => Math.abs(a.m - b.m) < 0.011 && Math.abs(a.d - b.d) < 0.011, n = { added: 0, changed: 0, same: 0 }; for (const q of [...labels, ...measures]) settleId(q, [...l.labels, ...l.measures].find(k => q.a ? k.a && near(k.a, q.a) && near(k.b, q.b) : !k.a && near(k, q)), ids);
   for (const q of labels) { const old = l.labels.find(k => near(k, q)); if (!old) { l.labels.push(q); n.added++; } else if (old.text !== q.text) { old.text = q.text; n.changed++; } else n.same++; }
   for (const q of measures) { const old = l.measures.find(k => near(k.a, q.a) && near(k.b, q.b)); if (!old) { l.measures.push(q); n.added++; } else if (q.text && old.text !== q.text) { old.text = q.text; n.changed++; } else n.same++; } return n;
+}
+/** Gives something from a file the id of what it matches here, or a new one if its own is taken. */
+function settleId(q, old, ids) {
+  const was = q.id; if (old) { if (was) q.id = idFor(old); } else if (was && [...lines.flatMap(l => [...l.labels, ...l.measures]), ...tapes, ...spans].some(k => k.id === was)) q.id = newId(); if (was && q.id !== was) ids[was] = q.id;
 }
 /** Rows of a CSV, with quoted text put back together. */
 function readCsv(t, by) {
@@ -717,23 +761,27 @@ function labelsInTable(t) {
 const labelsInPoints = w => w.features.filter(f => ['Point', 'LineString'].includes(f?.geometry?.type)).map(({ properties, geometry: g }) => { const [lon, lat] = g.type === 'Point' ? g.coordinates : g.coordinates[0]; return { ...properties, longitude: lon, latitude: lat }; });
 /** Puts labels on their lines. One without a line goes on the nearest line within 2 m. */
 function placeLabels(rows) {
-  const num = v => v === '' || v == null ? NaN : +String(v).replace(',', '.'), n = { added: 0, changed: 0, same: 0, lost: 0 };
+  const num = v => v === '' || v == null ? NaN : +String(v).replace(',', '.'), n = { added: 0, changed: 0, same: 0, lost: 0 }; let other = 0;
   for (const r of rows) {
-    const text = String(r.label ?? '').trim().slice(0, 200), d = num(r.depth_m), end = { m: num(r.to_along_m), d: num(r.to_depth_m) }, ruled = Number.isFinite(end.m) && Number.isFinite(end.d), name = String(r.line ?? '').trim(); let l = lines.find(l => stem(l.name) === stem(name) || l.name === name), m = num(r.along_m);
+    const text = String(r.label ?? '').trim().slice(0, 200), hide = /^yes$/i.test(r.hidden) && { hide: true }, d = num(r.depth_m), end = { m: num(r.to_along_m), d: num(r.to_depth_m) }, ruled = Number.isFinite(end.m) && Number.isFinite(end.d), name = String(r.line ?? '').trim(); if (Number.isFinite(end.d) && !Number.isFinite(end.m)) { n.lost++; continue; } let l = lines.find(l => stem(l.name) === stem(name) || l.name === name), m = num(r.along_m);
     if (!l || !(m >= 0 && m <= l.length)) {
       let [e, k] = [num(r.east_m), num(r.north_m)]; const lo = num(r.longitude), la = num(r.latitude); if (!(Number.isFinite(e) && Number.isFinite(k)) && fit && Number.isFinite(lo) && Number.isFinite(la)) [e, k] = fit.en(lo, la);
       let best = NEAR; const from = l ? [l] : name && !isCut() ? [] : lines; l = null;
       for (const q of from) for (let i = 1; i < q.path.length; i++) { const [s, x, y] = q.path[i - 1], [t, u, v] = q.path[i], dx = u - x, dy = v - y, f = Math.max(0, Math.min(1, ((e - x) * dx + (k - y) * dy) / (dx * dx + dy * dy || 1))), far = Math.hypot(e - x - f * dx, k - y - f * dy); if (far < best) { best = far; l = q; m = (s + f * (t - s)) * q.length / q.path.at(-1)[0]; } }
     }
-    if (!l || !(text || ruled) || !Number.isFinite(d)) { n.lost++; continue; } const k = ruled ? addMarks(l, [], [{ a: { m, d }, b: end, ...(text && { text }) }]) : addMarks(l, [{ m, d, text }]); for (const q in k) n[q] += k[q];
+    if (!l || !(text || ruled) || !Number.isFinite(d)) { n.lost++; continue; }
+    // Depths hang on the sound speed and on how far the line was moved, so say if either has changed since.
+    if (!l.cut && (Math.abs(num(r.sound_speed_m_s) - (tuned.sound || l.sound)) > 0.5 || Math.abs(num(r.line_moved_up_m) - l.lower) > 0.02)) other++; const k = ruled ? addMarks(l, [], [{ a: { m, d }, b: end, ...(text && { text }), ...hide }]) : addMarks(l, [{ m, d, text, ...hide }]); for (const q in k) n[q] += k[q];
   }
-  marks(); paint(); showSide(); const said = [[n.added, 'added'], [n.changed, 'changed'], [n.same, 'already here'], [n.lost, 'not matched to a line']].filter(q => q[0]).map(q => `${q[0]} ${q[1]}`).join(', '); say(`Labels: ${said || 'none in that file'}`, !!n.lost || !said);
+  marks(); paint(); showSide(); const said = [[n.added, 'added'], [n.changed, 'changed'], [n.same, 'already here'], [n.lost, 'not matched to a line']].filter(q => q[0]).map(q => `${q[0]} ${q[1]}`).join(', '); say(`Labels: ${said || 'none in that file'}${other ? `. ${other} had another sound speed or line depth when exported, so check where they sit` : ''}`, !!n.lost || !said || !!other);
 }
 /** Lists the figure in a PNG, with the labels it was made with, and gives it back to be opened. */
 function takeFigure(w) {
-  const f = readFigure(w.figure); if (!f) throw new Error('The figure settings in that PNG could not be read');
-  for (const [k, q] of Object.entries(w.lines || {})) { const l = lines.find(l => stem(l.name) === k); if (l && q) { const k = marksIn(q); addMarks(l, k.labels, k.measures); } }
-  for (const r of Array.isArray(w.map) ? w.map : []) if (r?.length === 2 && r.flat().length === 4 && r.flat().every(Number.isFinite) && !spans.some(q => JSON.stringify(q) === JSON.stringify(r))) spans.push(r); if (map?.getSource('rule')) paintRules();
+  const f = readFigure(w.figure), ids = {}, here = [], there = new Set(), know = q => q.id && there.add(q.id); if (!f) throw new Error('The figure settings in that PNG could not be read');
+  for (const [k, q] of Object.entries(w.lines || {})) { const l = lines.find(l => stem(l.name) === k); if (l && q) { const k = marksIn(q), had = [...l.labels, ...l.measures]; here.push(...had); addMarks(l, k.labels, k.measures, ids); k.labels.forEach(know); k.measures.forEach(know); } }
+  if (w.map) here.push(...spans); for (const r of spansIn(w)) { const old = spans.find(q => JSON.stringify(q) === JSON.stringify(r)); settleId(r, old, ids); know(r); if (!old) spans.push(r); } if (map?.getSource('rule')) paintRules();
+  // What is here and not in the PNG was not in the picture.
+  if (f.picks) f.picks = { ...Object.fromEntries(Object.entries(f.picks).map(([k, v]) => [ids[k] || k, v])), ...Object.fromEntries(here.filter(q => !there.has(q.id)).map(q => [idFor(q), false])) };
   const same = figures.find(q => JSON.stringify(readFigure(q)) === JSON.stringify(f)); marks(); paint(); if (same) return same;
   const first = f.name; for (let i = 2; figures.some(q => q.name === f.name); i++) f.name = `${first} ${i}`; figures.push(f); showSide(); return f;
 }
@@ -748,19 +796,29 @@ function labelRows() {
   const to = (v, n) => +v.toFixed(n);
   const on = ([e, n, lon, lat], to_ = '') => ({ [`${to_}east_m`]: to(e, 2), [`${to_}north_m`]: to(n, 2), ...(!(local && isCut()) && { [`${to_}longitude`]: to(lon, 7), [`${to_}latitude`]: to(lat, 7) }) }), none = Object.fromEntries(Object.keys(on([0, 0, 0, 0], 'to_')).map(k => [k, '']));
   const bed = (at, d) => { const v = belowBed(at[0], at[1], d); return Number.isFinite(v) ? to(v, 2) : ''; }, zone = zoneNow();
-  const row = (label, l, a, b, [u, v]) => ({ label, line: l ? stem(l.name) : '', depth_m: to(a.d, 2), below_bed_m: bed(u, a.d), depth_from: l ? depthFrom(l) : lines[0] ? depthFrom(lines[0]) : '', utm_zone: zone, along_m: l ? to(a.m, 2) : '', ...on(u), to_depth_m: b ? to(b.d, 2) : '', to_below_bed_m: b ? bed(v, b.d) : '', to_along_m: b && l ? to(b.m, 2) : '', ...(b ? on(v, 'to_') : none), length_m: b ? to(Math.hypot(v[0] - u[0], v[1] - u[1], b.d - a.d), 2) : '' });
-  const marked = lines.flatMap(l => [...l.labels.map(q => row(q.text, l, q, null, [place(l, q.m)])), ...l.measures.map(q => row(q.text || '', l, q.a, q.b, [place(l, q.a.m), place(l, q.b.m)]))]);
-  return marked.concat(tapes.map(shownTape).map(({ a, b, text }) => row(text || '', null, { d: a[2] }, { d: b[2] }, [inSpace(a), inSpace(b)])), spans.map(([a, b]) => ({ ...row('', null, { d: 0 }, { d: 0 }, [a, b].map(q => [...fit.en(...q), ...q])), depth_m: '', below_bed_m: '', depth_from: '', to_depth_m: '', to_below_bed_m: '' })));
+  const how = l => l && !l.cut ? { sound_speed_m_s: tuned.sound || l.sound, line_moved_up_m: to(l.lower, 3), transducer_ahead_m: l.corrected ? '' : tuned.ahead, transducer_right_m: l.corrected ? '' : tuned.right } : { sound_speed_m_s: '', line_moved_up_m: '', transducer_ahead_m: '', transducer_right_m: '' };
+  const row = ({ text: label = '', hide }, l, a, b, [u, v]) => ({ label, line: l ? stem(l.name) : '', depth_m: to(a.d, 2), below_bed_m: bed(u, a.d), depth_from: l ? depthFrom(l) : lines[0] ? depthFrom(lines[0]) : '', utm_zone: zone, utm_zone_from: zone && zoneFrom(), datum: zone && 'not given in the files', along_m: l ? to(a.m, 2) : '', ...on(u), to_depth_m: b ? to(b.d, 2) : '', to_below_bed_m: b ? bed(v, b.d) : '', to_along_m: b && l ? to(b.m, 2) : '', ...(b ? on(v, 'to_') : none), straight_length_m: b ? to(Math.hypot(v[0] - u[0], v[1] - u[1], b.d - a.d), 2) : '', length_along_line_m: b && l ? to(Math.abs(b.m - a.m), 2) : '', ...how(l), hidden: hide ? 'yes' : '', made_with: `Winwell viewer ${VERSION}, ${today()}` });
+  const marked = lines.flatMap(l => [...l.labels.map(q => row(q, l, q, null, [place(l, q.m)])), ...l.measures.map(q => row(q, l, q.a, q.b, [place(l, q.a.m), place(l, q.b.m)]))]);
+  return marked.concat(tapes.map(shownTape).map(t => row(t, null, { d: t.a[2] }, { d: t.b[2] }, [inSpace(t.a), inSpace(t.b)])), spans.map(r => ({ ...row(r, null, { d: 0 }, { d: 0 }, [...r].map(q => [...fit.en(...q), ...q])), depth_m: '', below_bed_m: '', depth_from: '', to_depth_m: '', to_below_bed_m: '' })));
 }
 /** Depths below the bed need the 3D, which gives the bed. It is built first if it has not been yet. */
 const bedFirst = async () => { if (!sectioned() && lines.some(l => l.on) && (lines.some(l => l.labels.length || l.measures.length) || tapes.length)) { say('Finding the bed'); await ensureVolume(); } };
-function saveLabels(text, type, end, n) { download(URL.createObjectURL(new Blob([text], { type })), `${slug(siteName())}_labels.${end}`); say(`${n} labels and measurements exported`); }
+function saveLabels(text, type, end, n) { download(URL.createObjectURL(new Blob([text], { type })), `${slug(siteName())}_labels.${end}`); say(`${n} labels and measurements exported${ours() ? '. Positions are the GPS antenna\'s, as no distance to the transducer is set' : ''}`); }
+/** Whether positions are still the antenna's. */
+const ours = () => !isCut() && !tuned.ahead && !tuned.right && lines.some(l => !l.corrected);
 // The mark at the start tells Excel the text is UTF-8.
 $('labels-csv').onclick = async () => { await bedFirst(); const r = labelRows(), cell = v => /[",\r\n]/.test(v) ? `"${String(v).replaceAll('"', '""')}"` : v; saveLabels(`\ufeff${[Object.keys(r[0]), ...r.map(Object.values)].map(q => q.map(cell).join(',')).join('\r\n')}\r\n`, 'text/csv', 'csv', r.length); };
+// A measurement straight down is a point, as a line with no length is not a valid one.
 // Depth goes with the text, as GeoJSON takes a third coordinate to be a height above sea level.
-$('labels-geo').onclick = () => {
-  const r = labelRows(), shape = (lon, lat, x, y) => x === '' ? { type: 'Point', coordinates: [lon, lat] } : { type: 'LineString', coordinates: [[lon, lat], [x, y]] };
+$('labels-geo').onclick = async () => {
+  await bedFirst();
+  const r = labelRows(), shape = (lon, lat, x, y) => x === '' || (x === lon && y === lat) ? { type: 'Point', coordinates: [lon, lat] } : { type: 'LineString', coordinates: [[lon, lat], [x, y]] };
   saveLabels(JSON.stringify(FC(r.map(({ longitude, latitude, to_longitude, to_latitude, ...q }) => ({ type: 'Feature', properties: Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '')), geometry: shape(longitude, latitude, to_longitude, to_latitude) }))), null, 1), 'application/geo+json', 'geojson', r.length);
+};
+/** Where each line ran. Coordinates are the transducer's if its distance from the antenna is set. */
+$('tracks-geo').onclick = () => {
+  const on = lines.filter(l => l.fixes?.length > 1), f = on.map(l => ({ type: 'Feature', properties: { line: stem(l.name), ...(l.date && { date: /^\d\d\.\d\d\.\d{4}$/.test(l.date) ? l.date.split('.').reverse().join('-') : l.date, start: l.time }), length_m: +l.length.toFixed(1), ...(l.pings && !l.cut && { pings: l.pings }), length_of: l.cut || l.corrected ? 'as in the file' : 'GPS antenna\'s track', ...(zoneNow() && { utm_zone: zoneNow(), utm_zone_from: zoneFrom(), datum: 'not given in the files' }), position_of: l.cut || l.corrected ? 'as in the file' : tuned.ahead || tuned.right ? 'transducer' : 'GPS antenna', ...(!l.cut && !l.corrected && { transducer_ahead_m: tuned.ahead, transducer_right_m: tuned.right }), made_with: `Winwell viewer ${VERSION}, ${today()}` }, geometry: { type: 'LineString', coordinates: l.fixes.map(q => [+q[1].toFixed(7), +q[2].toFixed(7)]) } }));
+  download(URL.createObjectURL(new Blob([JSON.stringify(FC(f), null, 1)], { type: 'application/geo+json' })), `${slug(siteName())}_lines.geojson`); say(`${on.length} line${on.length === 1 ? '' : 's'} exported`);
 };
 function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || !w.lines || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
@@ -781,12 +839,12 @@ async function applyWorkspace() {
   owed = { w, lines: isCut() ? {} : Object.fromEntries(Object.entries(w.lines).filter(([k]) => !lines.some(l => stem(l.name) === k)).map(([k, q]) => [k, { sound: +w.import?.sound || 0, ...q }])) };
   if (w.site) $('site').value = String(w.site); if (w.depths && ok(...w.depths) && w.depths[1] > w.depths[0]) home = [w.depths[0], w.depths[1]];
   // Workspaces from before these filters existed keep the look they were saved with. Sharpening was once two filters.
-  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...(w.settings && LATER), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
+  setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...(w.settings && LATER), ...modern(w.settings), ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null; if (Array.isArray(w.figures)) figures = w.figures.map(readFigure).filter(Boolean);
   tapes = tapesIn(w.tapes); showTapes();
-  spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) paintRules();
+  spans = spansIn(w); if (map?.getSource('rule')) paintRules();
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); if (view() === 'site') ensureVolume();
-  if (await desk?.opened() !== false) kept = work(); const t = tally(lines, figures.length); say(`${capital(WORK)} opened${t && ` with ${t}`}`);
+  if (await desk?.opened() !== false) kept = work(); const t = tally(lines, figures.length, tapes.length + spans.length); say(`${capital(WORK)} opened${t && ` with ${t}`}`);
 }
 /** Puts a line back as a workspace has it. Its depths are carried over to the sound speed and line matching in use now. */
 function dress(l, q, w) {
@@ -799,12 +857,12 @@ function dress(l, q, w) {
 // ---- what a workspace still needs ----
 // A workspace holds no survey data, so it says which files to add. Labels on lines that are not open yet are kept until they are.
 let owed = null, seaName = '', seaFile = null, kept = '', putOff = 0;
-const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text]), l.measures.map(q => [q.a.m, q.b.m, q.text])]), figures, tapes.map(t => [t.a, t.b, t.text]), spans]);
+const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text, q.hide]), l.measures.map(q => [q.a.m, q.b.m, q.text, q.hide])]), figures, tapes.map(t => [t.a, t.b, t.text, t.hide]), spanKey()]);
 if (!window.__TAURI__) addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
 const unsaved = () => (figures.length > 0 || tapes.length > 0 || spans.length > 0 || lines.some(l => l.labels.length || l.measures.length)) && work() !== kept;
 const plural = (n, t) => `${n} ${t}${n === 1 ? '' : 's'}`, inWords = a => a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0] || '';
 /** What some lines and figures hold, such as "3 labels and 1 figure". */
-function tally(of, figs) { const m = of.map(q => marksIn(q || {})), sum = k => m.reduce((a, q) => a + q[k].length, 0); return inWords([[sum('labels'), 'label'], [sum('measures'), 'measurement'], [figs, 'figure']].filter(q => q[0]).map(q => plural(...q))); }
+function tally(of, figs, more = 0) { const m = of.map(q => marksIn(q || {})), sum = k => m.reduce((a, q) => a + q[k].length, 0); return inWords([[sum('labels'), 'label'], [sum('measures') + more, 'measurement'], [figs, 'figure']].filter(q => q[0]).map(q => plural(...q))); }
 /** The survey files in use, by name, with any that are still missing. */
 function filesOpen() {
   const f = owed?.w.files, gone = needs().filter(q => !q.have && !q.sea).map(q => q.name);
@@ -834,7 +892,7 @@ function askFor(open = true) {
   const b = $('owed'), files = n => `${plural(n, 'file')}`; b.hidden = other || first || !gone.length; b.textContent = `${files(gone.length)} missing`; if (b.hidden) putOff = 0;
   if (!first && !other && (b.hidden || !open || gone.length === putOff)) { $('need').close(); return; }
   const w = saved || owed?.w, name = String(w?.site || waiting.find(q => q.recipe)?.recipe.site || ''), bad = $('status').classList.contains('bad') ? $('status').textContent : '';
-  const holds = w ? first || other ? tally(Object.values(w.lines), figuresIn(w).length) : tally(Object.values(owed.lines), figuresIn(w).filter(f => owed.lines[f.line]).length) : '';
+  const holds = w ? first || other ? tally(Object.values(w.lines), figuresIn(w).length, (w.map?.length || 0) + (w.tapes?.length || 0)) : tally(Object.values(owed.lines), figuresIn(w).filter(f => owed.lines[f.line]).length) : '';
   const these = all.length === 1 ? 'this file' : 'these files';
   $('need-head').textContent = other ? `This ${WORK} is from another survey` : first ? 'Now add the survey files' : `${files(gone.length)} still missing`;
   $('need-what').textContent = other ? `${name || 'It'} has ${holds || 'settings only'} and goes with ${w.example ? 'the example' : these}. Start again to close what is open and load it.${unsaved() ? ` Save what is open first, as it has changes.` : ''}`
@@ -903,20 +961,31 @@ async function drawMap() {
   map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring && !drawing) pick(l); });
   map.on('mouseenter', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = ''; });
   map.addLayer({ id: 'rule3', type: 'circle', source: 'rule', paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#17202a', 'circle-stroke-width': 2 } });
-  let a0 = null, held = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); held = endOn(e); if (!held) a0 = at(e); } }, over = e => { if (held) { held.r[held.i] = at(e); paintRules(); return; } if (measuring && !a0) map.getCanvas().style.cursor = endOn(e) ? 'pointer' : 'crosshair'; if (a0) paintRules([a0, at(e)]); }, up = e => { if (held) { held = null; showSide(); return; } if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); showSide(); };
+  let a0 = null, held = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); held = endOn(e); if (!held) a0 = at(e); } }, over = e => { if (held) { held.r[held.i] = at(e); paintRules(); return; } if (measuring && !a0) map.getCanvas().style.cursor = endOn(e) ? 'pointer' : 'crosshair'; if (a0) paintRules([a0, at(e)]); }, up = e => { if (held) { held = null; showSide(); return; } if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) { spans.push(r); if (spans.length === 1) say('Click a measurement to name it'); } paintRules(); showSide(); };
   map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
-  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => [...($('m-labels').checked ? named() : []), ...looseLabels().map(q => ({ ...q, at: q.at.length > 2 ? q.at : inSpace(q.at) }))].filter(q => Number.isFinite(q.at[3])).map(q => ({ ...q, ...map.project(q.at.slice(2)) })), k => !measuring && !drawing && toLabel(k), labelMenu, () => tags.filter(t => t.getElement().isConnected).map(t => { const p = map.project(t.getLngLat()), e = t.getElement(); return [p.x - e.offsetWidth / 2 - 2, p.y - 8 - e.offsetHeight, e.offsetWidth + 4, e.offsetHeight + 4]; }));
-  map.on('render', mapNames); ready(); photo(); paintTracks(); paintNow(); showNames();
+  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => [...($('m-show').value !== 'none' ? namedOn('m-show') : []), ...looseLabels().map(q => ({ ...q, at: q.at.length > 2 ? q.at : inSpace(q.at) }))].filter(q => Number.isFinite(q.at[3])).map(q => ({ ...q, ...map.project(q.at.slice(2)) })), k => !measuring && !drawing && toLabel(k), labelMenu, () => tags.filter(t => t.getElement().isConnected).map(t => { const p = map.project(t.getLngLat()), e = t.getElement(); return [p.x - e.offsetWidth / 2 - 2, p.y + e.off - 2 - e.offsetHeight, e.offsetWidth + 4, e.offsetHeight + 4]; }));
+  map.on('render', () => { spaceTags(); mapNames(); }); ready(); photo(); paintTracks(); paintNow(); showNames();
 }
 // Labels from the sections, on the map and in the 3D. Lines left out of the 3D keep theirs to themselves, unless one is open.
 let mapNames = null, siteNames = null;
-function named() { return (now ? [now, ...lines.filter(l => l !== now && l.on)] : []).flatMap(l => l.labels.filter(q => !changing(l, q)).map(q => ({ key: q, text: q.text, at: place(l, q.m), d: q.d }))); }
-const showNames = frameOnce(() => { const any = named().length > 0; showSide(); $('namebox').hidden = !any; $('s-namebox').hidden = !any || !sectioned(); mapNames?.(); site?.stir(); });
-$('m-labels').addEventListener('input', () => mapNames?.()); $('s-labels').addEventListener('input', () => siteNames?.());
+function named(all) { return (now ? [now, ...lines.filter(l => l !== now && l.on)] : []).flatMap(l => l.labels.filter(q => (all || !q.hide) && !changing(l, q)).map(q => ({ key: q, l, text: q.text, at: place(l, q.m), d: q.d }))); }
+/** Those a view has asked for: every line's, or the open line's. Hidden ones only come with `all`. */
+function namedOn(id, all) { const n = named(all); return $(id).value === 'line' ? n.filter(q => q.l === now) : n; }
+/** The labels and some measurements in the 3D, where they are in space. `all` takes in hidden labels. */
+function inSite(t, all) { return [...(sectioned() ? namedOn('s-show', all) : []), ...t.map(t => { const s = shownTape(t), [e, n, d] = mid3(s); return { key: t, text: tapeText(s), at: [e, n], d }; })]; }
+/** Labels put on, or asked for, while they are hidden bring this line's back. */
+function reveal() { if ($('l-show').value === 'none') { $('l-show').value = 'line'; paint(); } }
+/** Hides the labels in the view on screen, or puts them back as they were. */
+const shownAs = {}; function flipLabels() {
+  const ids = (view() === 'site' ? ['s-show'] : ['l-show', 'm-show']).filter(id => !$(id).closest('label').hidden), off = ids.some(id => $(id).value !== 'none'); if (!ids.length) return;
+  for (const id of ids) { if (off) shownAs[id] = $(id).value; $(id).value = off ? 'none' : shownAs[id] && shownAs[id] !== 'none' ? shownAs[id] : 'all'; $(id).dispatchEvent(new Event('input', { bubbles: true })); } say(off ? 'Labels hidden. Press L to show them' : '');
+}
+const showNames = frameOnce(() => { const any = named(true).length > 0; showSide(); $('namebox').hidden = !any && !spans.length; $('s-namebox').hidden = !any || !sectioned(); $('showbox').hidden = !any && !tapes.length && !lines.some(l => l.measures.length); mapNames?.(); site?.stir(); });
+$('m-show').addEventListener('input', () => { if (map?.getSource('rule')) paintRules(); mapNames?.(); }); $('s-show').addEventListener('input', () => { siteNames?.(); site?.stir(); });
 /** Opens the line a label is on, with the label in sight. */
 function toLabel(q) {
   if (!lineOf(q)) return false;
-  const l = lineOf(q); if (!l) return false; pick(l); const c = l.crop, p = middle(q); if (c && (p.m < c.a || p.m > c.b || p.d < c.from || p.d > c.to)) crop(null);
+  const l = lineOf(q); if (!l) return false; reveal(); pick(l); if (q.hide) say('That one is hidden. Press its eye in the list to show it'); const c = l.crop, p = middle(q); if (c && (p.m < c.a || p.m > c.b || p.d < c.from || p.d > c.to)) crop(null);
   if (view() === 'site' && !$('s-fence').checked) { $('s-fence').checked = true; showFence(); cutSoon(); } return true;
 }
 const spotAt = frameOnce(() => map?.getSource('spot')?.setData(FC(spot && now ? [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: along(now, spot.m) } }] : [])));
@@ -924,18 +993,30 @@ let spot = null; function showSpot(p) { if (!p && !spot) return; spot = p; spotA
 
 // Measuring on the map.
 let measuring = false, drawing = false, tags = [];
-const distance = ([a, b]) => new maplibregl.LngLat(...a).distanceTo(new maplibregl.LngLat(...b));
-function ruleText(r) { const [a, b] = r, w = Math.cos(a[1] * Math.PI / 180), d = distance(r), t = (Math.atan2((b[0] - a[0]) * w, b[1] - a[1]) * 180 / Math.PI + 360) % 360; return `${d < 100 ? d.toFixed(2) : d.toFixed(0)} m, ${String(Math.round(t) % 360).padStart(3, '0')}°`; }
+/** In metres on the survey's own grid, so that a length on screen is the one in the export. */
+const distance = ([a, b]) => { if (!fit) return new maplibregl.LngLat(...a).distanceTo(new maplibregl.LngLat(...b)); const [e, n] = fit.en(...a), [x, y] = fit.en(...b); return Math.hypot(x - e, y - n); };
+/** A measurement on the map: two places, which may have a name. */
+function spanOf(r, text, id, hide) { return Object.assign(r.map(q => [...q]), text && { text: String(text).trim().slice(0, 200) }, id && { id }, hide && { hide: true }); }
+/** Those in a file, leaving out any that make no sense. */
+function spansIn(w) { return (Array.isArray(w.map) ? w.map : []).map((r, i) => nums(r?.[0], 2) && nums(r[1], 2) && r.length === 2 && spanOf(r, w.map_names?.[i], idOk(w.map_ids?.[i]), w.map_hidden?.[i] === true)).filter(Boolean); }
+function spanText(r) { return `${r.text ? `${r.text}, ` : ''}${ruleText(r)}`; }
+function spansOut(of = spans) { return { map: of, ...(of.some(r => r.text) && { map_names: of.map(r => r.text || '') }), ...(of.some(r => r.id) && { map_ids: of.map(r => r.id || '') }), ...(of.some(r => r.hide) && { map_hidden: of.map(r => !!r.hide) }) }; }
+function spanKey() { return spans.map(r => [...r, r.text, r.hide]); }
+function ruleText(r) { const [a, b] = r, w = Math.cos(a[1] * Math.PI / 180), d = distance(r), t = (Math.atan2((b[0] - a[0]) * w, b[1] - a[1]) * 180 / Math.PI + 360) % 360; return `${d < 100 ? d.toFixed(2) : d.toFixed(0)} m, ${String(Math.round(t) % 360).padStart(3, '0')}° true`; }
 /** The end of a measurement under the pointer on the map. */
 function endOn(e) { if (!measuring) return null; for (const r of spans) { const i = r.findIndex(q => { const p = map.project(q); return Math.hypot(p.x - e.point.x, p.y - e.point.y) < 11; }); if (i >= 0) return { r, i }; } return null; }
 function paintRules(extra) {
-  const r = extra ? [...spans, extra] : spans; map.getSource('rule').setData(FC(r.map(q => LINE(q))));
+  const kept = $('m-show').value === 'none' ? [] : spans.filter(q => !q.hide), r = extra ? [...kept, extra] : kept; map.getSource('rule').setData(FC(r.map(q => LINE(q))));
   while (tags.length > r.length) tags.pop().remove();
-  r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); }); mapNames?.();
+  r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); let d = null; e.className = 'length'; e.title = 'Click to name or remove'; e.onpointerdown = k => { d = [k.clientX, k.clientY]; }; const open = k => { const near = !d || Math.hypot(k.clientX - d[0], k.clientY - d[1]) < 5; d = null; if (near && spans.includes(e.of)) { k.preventDefault(); k.stopPropagation(); labelMenu(e.of, k); } }; e.onclick = e.oncontextmenu = open; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } const t = tags[i].setLngLat(mid).getElement(); t.of = q; t.textContent = spanText(q); }); spaceTags(); mapNames?.();
+}
+/** Moves the text of a measurement up or down where it would cover another's. */
+function spaceTags() {
+  const put = []; for (const t of tags) { const e = t.getElement(), p = map.project(t.getLngLat()), w = e.offsetWidth, h = e.offsetHeight, y = [0, -1, 1, -2, 2, -3, 3].map(n => n * (h + 3) - 6).find(y => !put.some(q => Math.abs(q[0] - p.x) < (q[2] + w) / 2 && Math.abs(q[1] - p.y - y) < h + 1)) ?? -6; put.push([p.x, p.y + y, w]); if (e.off !== y) { e.off = y; t.setOffset([0, y]); } }
 }
 function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; }
 function dropSpan(r) { const at = spans.indexOf(r); spans = spans.filter(q => q !== r); offerUndo('Measurement removed', () => { spans.splice(at, 0, r); paintRules(); showSide(); }); paintRules(); showSide(); }
-$('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
+$('m-measure').onclick = () => { if (!map) return; if ($('m-show').value === 'none') { $('m-show').value = 'line'; paintRules(); } setMeasuring(!measuring); };
 /** Lays a picture over an area given as east and north corners. */
 function overlay(id, picture, e, before) {
   const url = picture.toDataURL(), coordinates = [[e[0], e[3]], [e[2], e[3]], [e[2], e[1]], [e[0], e[1]]].map(q => fit.ll(...q));
@@ -1039,7 +1120,7 @@ async function grid(on, spec) {
   } finally { building = false; setTimeout(pump); }
 }
 /** How the lines were placed, for the note a volume keeps when it is saved. */
-const placed = on => [matched?.[0] >= 0 && 'lines matched in depth', `${[...new Set(on.map(l => tuned.sound || l.sound))].join(' and ')} m/s`, (tuned.ahead || tuned.right) && !on.some(l => l.corrected) && `transducer ${tuned.ahead} m ahead of and ${tuned.right} m to starboard of the GPS antenna`, `depths below the ${on.some(l => l.corrected) ? 'height datum' : 'transducer'}`].filter(Boolean).map(t => `, ${t}`).join('');
+const placed = on => [matched?.[0] >= 0 && 'lines matched in depth', `${[...new Set(on.map(l => tuned.sound || l.sound))].join(' and ')} m/s`, (tuned.ahead || tuned.right) && !on.some(l => l.corrected) && `transducer ${tuned.ahead} m ahead of and ${tuned.right} m to starboard of the GPS antenna`, `depths below the ${on.some(l => l.corrected) ? 'height datum' : 'transducer'}`, ownZone() && `UTM zone ${ownZone()}`, on.length && `${on.length} file${on.length === 1 ? '' : 's'} from ${stem(on[0].name)} to ${stem(on.at(-1).name)}`, `made with the viewer, ${VERSION}`].filter(Boolean).map(t => `, ${t}`).join('');
 let later = 0;
 /** Builds the 3D again a moment after the last change. On Lines too, as it sets the scale for Hide weak. */
 const soon = () => { clearTimeout(later); later = setTimeout(ensureVolume, 120); };
@@ -1082,7 +1163,7 @@ const openVolume = attempt(async (files, name) => {
 });
 const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => ask('ascii', { files: volumeFiles, unit: tuned.unit, cell: tuned.cell, pick: tuned.pick / 100 });
 async function setVolume(info, name, source, key, again) {
-  await siteCode(); if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => [...(sectioned() ? named() : []), ...[...tapes, ...looseTapes()].map(t => { const s = shownTape(t), [e, n, d] = mid3(s); return { key: t, text: tapeText(s), at: [e, n], d }; }), ...looseLabels()], labelled: () => $('s-labels').checked, drawn: () => siteNames?.() }); site.loose = () => looseTapes(); site.setTapes(tapes.map(shownTape)); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-labels').checked ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu, () => { const e = $('legend'); return [[e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]]; }); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
+  await siteCode(); if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => [...inSite([...tapes.filter(t => !t.hide), ...looseTapes()]), ...looseLabels()], labelled: () => $('s-show').value !== 'none', drawn: () => siteNames?.() }); site.loose = () => looseTapes(); site.setTapes(tapesSeen()); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-show').value !== 'none' ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu, () => { const e = $('legend'); return [[e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]]; }); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   weak = 256; hist = new Uint32Array(await ask('histogram', { top: DEEP[0], bottom: DEEP[1] })); refined = ''; full = false;
@@ -1126,7 +1207,7 @@ const reach = level => reaching = reaching.catch(() => {}).then(async () => {
   }
 });
 /** A warning when the voxels had to be larger than asked for. */
-function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} boxes, so these are ${size(i.cell)}.` : i?.unsure ? `Depths read as decimetres, ${+i.from.toFixed(1)} to ${+i.to.toFixed(1)} m. If they are in metres, change Units in Processing.` : ''; }
+function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} boxes, so these are ${size(i.cell)}.` : i?.unsure ? `Depths read as ${i.unit < 0.05 ? 'centimetres' : 'decimetres'}, ${+i.from.toFixed(1)} to ${+i.to.toFixed(1)} m. If they are in metres, change Units in Processing.` : ''; }
 function about() {
   const i = volume.info, own = i.pings > 0, wide = widened();
   $('coarse').hidden = !wide; $('coarse').textContent = wide && own ? `${wide} For finer ones, untick some lines, or zoom the map in and set Area to Map view.` : wide;
@@ -1214,14 +1295,16 @@ $('v-save').onclick = attempt(async () => download(URL.createObjectURL(new Blob(
 // ---- processing ------------------------------------------------------------
 /** What is on show: raw lines, an ASCII export or a saved volume. */
 const kind = () => volume?.source === 'file' && (!lines.length || isCut() || view() === 'site') ? (isSaved() ? 'saved' : 'ascii') : 'raw';
+/** How deep the bed is in the middle, where that is close enough to the transducer to be the outgoing pulse. */
+function shallow() { const top = Math.max(0.7, ...lines.filter(l => l.on && l.start <= 2).map(l => l.start + 0.3)); if (!volume.bed) return 0; if (volume.middle == null) { const b = volume.bed.filter(Number.isFinite).sort(); volume.middle = b[b.length >> 1] ?? 0; } return volume.middle > 0 && volume.middle < top ? volume.middle : 0; }
 function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
-    kind: k, info: i, ahead: tuned.ahead, right: tuned.right, fits: stock?.offset, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    lost: on.reduce((a, l) => a + (l.lost || 0), 0), rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10], gain: f[6], water: f[11], swell: f[12], multiples: f[13] },
+    kind: k, info: i, ahead: tuned.ahead, right: tuned.right, fits: stock?.offset, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => tuned.sound || l.sound)), fileSound: kinds(on.map(l => l.sound)), soundSet: !!tuned.sound, days: [...new Set(on.map(l => l.date).filter(d => /^\d\d\.\d\d\.\d{4}$/.test(d)))].sort((a, b) => a.split('.').reverse().join('').localeCompare(b.split('.').reverse().join(''))), bright: ['magma', 'viridis', 'grey'].includes($('v-palette').value),
+    lost: on.reduce((a, l) => a + (l.lost || 0), 0), bare: on.reduce((a, l) => a + (l.no_height || 0), 0), partial: on.filter(l => l.partial).length, blunt: !!f[9] && on.some(l => { const c = Math.round(l.rate / l.lf); return !(c >= 3 && c < 200); }), unread: i?.unread || 0, rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10], gain: f[6], water: f[11], swell: f[12], multiples: f[13] },
     way: $('f-way').value, colour: `${$('palette').value !== 'report15' ? `Full colour is the 97th percentile of the line's strength` : $('f-way').value === 'report' && k === 'raw' ? 'The 15 colours change at the same strengths as in the report\'s Applecross sections' : 'The report\'s 15 colours, scaled to the 97th percentile of the line\'s strength'}${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}${$('palette').value !== 'report15' ? ', or twice the weakest shown if that is higher' : ''}. Echoes under ${Math.round(val('v-level') * 100)}% on the 3D's strength scale are hidden.`,
     area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), matched: k === 'raw' && tuned.level ? matched : null, lowest: Math.max(0, ...on.map(l => Math.abs(l.lower))), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
-    unit: tuned.unit, zone: zoneNow(), loose: on.filter(l => l.loose).length, seaWay, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
+    shallow: k === 'raw' && i && !on.some(l => l.corrected || l.start > 2) && shallow(), unit: tuned.unit, zone: zoneNow(), zoneSet: isCut() || !lines.length, loose: on.filter(l => l.loose).length, seaWay, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
     photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
 }
@@ -1229,7 +1312,7 @@ function facts() {
 const tellHow = frameOnce(() => {
   if (view() === 'start') return openHow(false); nameWay(); if ($('how').hidden) return;
   $('use-offset').hidden = !stock?.offset || (tuned.ahead === stock.offset[0] && tuned.right === stock.offset[1]); if (stock?.offset) $('use-offset').textContent = `Use ${stock.offset[0]} and ${stock.offset[1]} m`;
-  const f = facts(), steps = methods(f), ol = $('how').querySelector('ol'); $('way').hidden = f.kind !== 'raw'; $('how-again').hidden = f.kind === 'saved'; all('[data-tune=sound]')[0].placeholder = f.sound || '';
+  const f = facts(), steps = methods(f), ol = $('how').querySelector('ol'); $('way').hidden = f.kind !== 'raw'; $('how-again').hidden = f.kind === 'saved'; all('[data-tune=sound]')[0].placeholder = f.fileSound || '';
   if (JSON.stringify(steps.map(s => [s.title, s.part])) !== tellHow.k) { tellHow.k = JSON.stringify(steps.map(s => [s.title, s.part])); $('parts').append(...ol.querySelectorAll('[id^=p-]')); ol.replaceChildren(...steps.map(howStep)); }
   steps.forEach((s, i) => { const li = ol.children[i], k = JSON.stringify([s.text, s.ref]); if (li.k === k) return; li.k = k; li.children[1].textContent = s.text; li.querySelector('.refs')?.remove(); if (s.ref) li.append(cite(s.ref)); });
 });
@@ -1288,6 +1371,7 @@ async function importAgain(t) {
 addEventListener('keydown', e => {
   if (!e.target.matches) return;
   if (e.key === 'Escape' && view() === 'lines' && !e.target.matches('input')) { if (drawing) setDrawing(false); else if (carried) carry(null, true); else if (anchor) hang(null); else if (draft) { draft = null; paint(); } else if (tool) setTool(''); else if (now?.crop) crop(null); }
+  if (/^l$/i.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat && !document.querySelector('dialog[open]') && !e.target.matches('select, textarea, [contenteditable], input:not([type=range]):not([type=checkbox])')) return flipLabels();
   if (e.metaKey || e.ctrlKey || e.altKey || !/^Arrow/.test(e.key) || e.target.matches('select, input:not([type=range]):not([type=checkbox]):not([type=file])') || e.target.matches('input[type=range]:focus-visible')) return;
   const by = /Down|Right/.test(e.key) ? 1 : -1;
   if (view() === 'lines') { e.preventDefault(); step(by); }
@@ -1299,6 +1383,8 @@ addEventListener('keydown', e => {
 });
 // A slider keeps the arrow keys only if it was reached with the keyboard.
 addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], input[type=checkbox]')) e.target.blur(); });
+// After a choice of labels, the arrow keys go back to stepping through lines.
+for (const id of ['l-show', 'm-show', 's-show']) $(id).addEventListener('change', () => $(id).blur());
 
 // ---- examples -----------------------------------------------------------
 // The same version stamp as the code, so a browser never pairs new code with an old list.

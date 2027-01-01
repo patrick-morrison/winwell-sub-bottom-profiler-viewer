@@ -5,6 +5,8 @@ description: Get a sub-bottom profiler survey (Innomar .raw, ISE ASCII exports, 
 
 # Set up a sub-bottom survey
 
+This project is independent of Innomar. It isn't made, endorsed or supported by them.
+
 The aim is a workspace file that opens the survey with settings that have been tested, and a short account of what was tested. Measure first, change one thing at a time, and look at pictures as well as numbers.
 
 ## Before you start
@@ -104,7 +106,7 @@ Then tell the owner, in a few lines: what was corrected and by how much, what yo
 
 - **A score can be won unfairly.** Swell filtering flattens the bed, so lines agree better whether or not it is right. Judge it on crossings and multibeam. Judge line matching on crossings that were left out of the fit, as `check` does.
 - **Agreement with an ISE export** only tests the steps that were switched on in ISE. It says nothing about ones that were off.
-- **ISE's single-trace exports** can start a few samples down, so their depths look shifted. Compare whole-line exports.
+- **Single-trace exports** we were given started a few samples down, so their depths looked shifted. Compare whole-line exports.
 - **Multibeam and profiler beds** differ by a steady amount, as they use different zeros. Judge the spread around that, line by line.
 - **Sharpening** keeps only the top of each layer. Good for finding edges, wrong for judging thickness or strength.
 - **Several transducers side by side** on one pass see the same thing at the same time, so they do not confirm each other.

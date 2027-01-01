@@ -1,8 +1,8 @@
-//! Lossless packing of `.raw` files, to about a third of the size of one channel.
+//! Packs `.raw` files, each channel kept to about a third of its size and sample for sample.
 //!
 //! Each sample is predicted from the samples before it and from the previous ping, and only
 //! the error is stored, with an adaptive range coder. Unpacking gives back a valid `.raw`
-//! file. The high-frequency channel is optional; when left out it comes back as zeros.
+//! file. The high-frequency channel is left out unless asked for, and then comes back as zeros.
 use crate::raw::{Error, FILE_HEADER, PING_HEADER};
 
 const MAGIC: &[u8; 4] = b"SBPK";

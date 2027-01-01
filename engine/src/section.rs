@@ -8,6 +8,8 @@ pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std:
     while let Some(k) = i.next() { match k.as_str() { "--from" => from = i.next().ok_or("--from needs a value")?.parse()?, "--to" => to = i.next().ok_or("--to needs a value")?.parse()?, _ => rest.push(k.clone()) } }
     let (flt, hf) = filters(&rest)?;
     let f = raw::read(input)?;
+    if hf && raw::no_high(&f) { return Err(crate::NO_HIGH.into()); }
+    crate::suit(&flt, std::slice::from_ref(&f), hf)?;
     let e = flt.apply(&f, hf);
     let row = |d: f64| ((d / f.dz() + f.zero).round().max(0.0) as usize).min(f.samples);
     let (top, end) = (if from > 0.0 { row(from) } else { 0 }, row(to));
@@ -22,12 +24,14 @@ pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std:
     let at = |p: f64| s[((s.len() - 1) as f64 * p) as usize].max(1.0).ln();
     let (lo, hi) = (at(0.4), at(0.995).max(at(0.4) + 0.1));
     let px: Vec<u8> = img.iter().map(|v| 255 - ((v.max(1.0).ln() - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8).collect();
-    crate::create(out)?.write_all(&png(w, h, &px))?;
-    println!("{}: {} pings across, {:.2} to {:.2} m down, filters: {}", out.display(), e.len(), (top as f64 - f.zero) * f.dz(), (end as f64 - f.zero) * f.dz(), flt.describe());
+    let about = format!("{} pings across, {:.2} to {:.2} m down, filters: {}", e.len(), (top as f64 - f.zero) * f.dz(), (end as f64 - f.zero) * f.dz(), flt.describe());
+    crate::create(out)?.write_all(&png(w, h, &px, &format!("{}, {} channel, {about}, {} m/s. Made with sbp-raw {}", f.name, if hf { "high" } else { "low" }, f.sound_speed, env!("CARGO_PKG_VERSION"))))?;
+    println!("{}: {about}", out.display());
     Ok(())
 }
 
-fn png(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
+/// A greyscale picture, with words about it kept in the file.
+fn png(w: usize, h: usize, px: &[u8], about: &str) -> Vec<u8> {
     let crc = |b: &[u8]| !b.iter().fold(!0u32, |mut c, v| { c ^= *v as u32; for _ in 0..8 { c = if c & 1 > 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; } c });
     let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut chunk = |k: &[u8], d: &[u8]| {
@@ -35,6 +39,7 @@ fn png(w: usize, h: usize, px: &[u8]) -> Vec<u8> {
         o.extend((d.len() as u32).to_be_bytes()); o.extend(&b); o.extend(crc(&b).to_be_bytes());
     };
     chunk(b"IHDR", &[&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[8, 0, 0, 0, 0]].concat());
+    chunk(b"iTXt", &[&b"Description\0\0\0\0\0"[..], about.as_bytes()].concat());
     let rows: Vec<u8> = px.chunks(w).flat_map(|r| std::iter::once(0).chain(r.iter().cloned())).collect();
     let mut z = vec![0x78, 0x01];
     let n = rows.chunks(65535).count();

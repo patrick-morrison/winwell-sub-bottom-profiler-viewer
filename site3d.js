@@ -284,18 +284,20 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
     /** Where the camera is, to come back to. */
     get eye() { if (needView) view(); return { set, from: camera.position.toArray(), at: orbit.target.toArray() }; },
     set eye(v) { if (v.set) return view(v.set); size(); needView = false; move = null; set = ''; orbit.target.set(...v.at); camera.position.set(...v.from); orbit.update(); draw(); },
+    /** Which way the camera looks from, degrees from north, and how steeply down, 0 to 1. */
+    get facing() { const v = camera.position.clone().sub(orbit.target); return { from: (Math.atan2(v.x, -v.z) * 180 / Math.PI + 360) % 360, down: v.y / (v.length() || 1) }; },
     /** Turns the view about its middle, by angles, and moves it `near` times as far away. */
     turn(across, up, near = 1) {
       if (needView) view(); if (set && !move) camera.position.copy(place(set, canvas.clientWidth, canvas.clientHeight).to); move = null; set = '';
       const v = camera.position.clone().sub(orbit.target), q = new THREE.Spherical().setFromVector3(v); q.theta -= across; q.phi = Math.max(0.02, Math.min(Math.PI - 0.02, q.phi - up)); q.radius = Math.max(orbit.minDistance, Math.min(orbit.maxDistance, q.radius * near)); camera.position.copy(orbit.target).add(v.setFromSpherical(q)); orbit.update(); draw();
     },
     /** The view now, w by h pixels of page at k times that, on a canvas of its own. */
-    image({ w, h, k, scale, credit, labels }) {
+    image({ w, h, k, scale, credit, labels, names: of, ropes: t = tapes }) {
       if (needView) view(); const eye = camera.position.clone(); orbit.update(); if (set && !move) { camera.position.copy(place(set, w, h).to); camera.lookAt(orbit.target); }
       camera.near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60));
       const bg = scene.background, ratio = renderer.getPixelRatio(), was = renderer.getSize(new THREE.Vector2()), aspect = camera.aspect, px = uniforms.px.value, c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.round(w * k); c.height = Math.round(h * k);
-      renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); layTapes(camera); renderer.render(scene, camera); g.drawImage(canvas, 0, 0, c.width, c.height);
-      if (labels) c.names = paintLabels(g, labels(spots(w, h)), w, h, k);
+      renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); const had = tapes, free = loose; tapes = t; loose = () => []; layTapes(camera); renderer.render(scene, camera); tapes = had; loose = free; g.drawImage(canvas, 0, 0, c.width, c.height);
+      if (labels) c.names = paintLabels(g, labels(spots(w, h, of)), w, h, k);
       const r = rulerFor(h); camera.position.copy(eye); camera.lookAt(orbit.target); scene.background = bg; renderer.setPixelRatio(ratio); renderer.setSize(was.x, was.y, false); camera.aspect = aspect; camera.updateProjectionMatrix(); uniforms.px.value = px; allot(share); renderer.render(scene, camera); draw();
       g.fillStyle = '#fff'; if (scale) { const x = c.width - 16 * k, y = c.height - 18 * k; g.fillRect(x - r.width * k, y, r.width * k, 2 * k); g.font = `${12 * k}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillText(r.text, x - r.width * k / 2, y - 6 * k); }
       if (credit) { g.font = `${8 * k}px system-ui, sans-serif`; g.textAlign = 'left'; g.fillText(credit, 12 * k, c.height - 12 * k); } return c;

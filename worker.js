@@ -57,9 +57,10 @@ const does = {
 // Multibeam: X Y Z text, kept as in the file. `up` turns its numbers into heights, so deeper is lower: 1 for heights, -1 for depths.
 // Mostly negative numbers are heights below a datum. Positive ones are usually depths, but can be heights above an ellipsoid.
 let up = 1;
+const cells = l => (!l.includes('.') && /[;\s]/.test(l.trim()) ? l.replace(/(\d),(?=\d)/g, '$1.') : l).trim().split(/[\s,;]+/);
 does.seabed = async ({ file }) => {
   const t = text.decode(await bytes(file)), v = [];
-  for (const l of t.split('\n')) { const p = l.trim().split(/[\s,;]+/); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, c); }
+  for (const l of t.split('\n')) { const p = cells(l); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, c); }
   if (v.length < 30) throw new Error('Multibeam needs a text file with east, north and height in metres on each row');
   sea = new Float64Array(v); let n = 0; for (let i = 2; i < v.length; i += 3) if (v[i] > 0) n++; const positive = n > v.length / 6; up = positive ? -1 : 1; return { points: v.length / 3, positive };
 };

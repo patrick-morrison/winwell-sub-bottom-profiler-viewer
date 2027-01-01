@@ -32,7 +32,8 @@ const spec = [0.1, 0.02, 0.6, ...example.depths, ...example.area, 0.4]; out(x.gr
 for (const [i, l] of lines.entries()) { await open(l); out(x.grid_add(nums(filters), 0, i, l.lower)); }
 const rows = out(x.grid_rows()).length / 4, share = out(x.grid_share(0, rows)); out(x.grid_begin(nums(spec))); out(x.grid_take(put(share), share.length));
 const ranges = out(x.grid_spread(0, rows)), part = out(x.grid_fill(put(ranges), ranges.length, 0, rows)), columns = x.out_split();
-const more = new TextEncoder().encode(', lines matched in depth');
+const names = lines.map(l => l.file.replace(/\.\w+$/, '')), [ahead, right] = example.offset;
+const more = new TextEncoder().encode(`, lines matched in depth, ${[...new Set(lines.map(l => l.sound))].join(' and ')} m/s, transducer ${ahead} m ahead of and ${right} m to starboard of the GPS antenna, depths below the transducer, UTM zone 50 S, ${names.length} files from ${names[0]} to ${names.at(-1)}, made with engine/example.mjs`);
 out(x.grid_begin(nums(spec))); out(x.grid_part(put(part), part.length, columns)); const info = JSON.parse(new TextDecoder().decode(out(x.grid_join(nums(filters), 0, put(ranges), ranges.length, put(more), more.length))));
 await writeFile(`${to}/volume.sbpv.gz`, gzipSync(out(x.save()), { level: 9 }));
 console.log(`${(total / 1e6).toFixed(1)} MB of sections. For index.json: "log": ${JSON.stringify(info.log)}, "matched": ${JSON.stringify(matched)}. Crossing lines agree to ${info.bed_agreement_cm} cm`);

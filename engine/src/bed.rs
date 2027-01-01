@@ -7,13 +7,18 @@ const SHARE: f32 = 0.4;
 
 fn middle(v: &mut [f32]) -> f32 { let n = v.len() / 2; if v.is_empty() { 0.0 } else { *v.select_nth_unstable_by(n, f32::total_cmp).1 } }
 
+/// A bed picked closer to the transducer than this, m, may be the outgoing pulse.
+pub const CLOSE: f64 = 0.7;
+/// The same where recording starts further down: this close to its start, if that is within reach of the pulse.
+pub fn close(f: &RawFile) -> f64 { if f.start > 2.0 { 0.0 } else { CLOSE.max(f.start + 0.3) } }
+
 /// The sample at the transducer itself.
 pub fn transducer(f: &RawFile, p: &Ping) -> f64 { if f.corrected { f.zero - p.height / f.dz() } else { f.zero } }
 
 /// The first sample past the outgoing pulse. The pulse rings on for a metre or more and can be louder than the bed,
-/// so this looks for the quiet water between the two. 0 if recording started below the pulse.
+/// so this looks for the quiet water between the two. 0 if recording started below the pulse, more than 2 m down.
 fn past_pulse(f: &RawFile, e: &[Vec<f32>]) -> usize {
-    if f.start > 0.3 || e.is_empty() { return 0; }
+    if f.start > 2.0 || e.is_empty() { return 0; }
     let step = (e.len() / 200).max(1);
     let p: Vec<f32> = (0..f.samples).map(|k| middle(&mut e.iter().step_by(step).map(|q| q[k]).collect::<Vec<_>>()) + 1.0).collect();
     let mut after = p.clone();
@@ -23,7 +28,8 @@ fn past_pulse(f: &RawFile, e: &[Vec<f32>]) -> usize {
     if deep < 4.0 || loud < 0.3 * after[0] { return 0; }
     let top = (0..=at).max_by(|a, b| p[*a].total_cmp(&p[*b])).unwrap_or(0);
     // The pulse is loudest at the transducer. Anything loudest further down is the bed.
-    if (top as f64 - f.zero) * f.dz() > 1.0 { return 0; }
+    let deepest = if f.start > 0.3 { 0.3 } else { 1.0 - f.start };
+    if (top as f64 - if f.corrected { 0.0 } else { crate::raw::START_SAMPLE }) * f.dz() > deepest { return 0; }
     (top..=at).find(|k| p[*k] <= 2.0 * p[at]).unwrap_or(at)
 }
 

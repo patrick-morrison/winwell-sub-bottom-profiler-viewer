@@ -1,10 +1,10 @@
-//! Reader for Innomar `.raw` files (signature `SES\x0e`).
+//! Reader for `.raw` files from Innomar profilers (signature `SES\x0e`), worked out from surveys. Innomar hasn't checked it.
 //!
-//! Layout, worked out from the 2025 Swan River files and a set from a second system.
+//! Layout, worked out from the 2025 Swan River files (an Innomar smart) and a set from an SES-2000 quattro.
 //! Little-endian throughout.
 //!   file header   128 bytes
 //!   then per ping 320-byte header, `ns` i16 low-frequency samples, `ns` i16 high-frequency samples
-//! The second set came from a four-transducer system with corrected positions. It holds the text fields
+//! The quattro has four transducers, with a file for each. Its positions and heights were corrected after the survey. It holds the text fields
 //! in another order, decimal degrees, a height for every ping, and no recorder clock.
 //! None of this is confirmed by the maker.
 
@@ -63,7 +63,8 @@ pub struct RawFile {
     pub moved: usize,
     /// Which sample lies at zero depth. Negative when recording starts deeper than that.
     pub zero: f64,
-    /// Positions and heights were corrected for every ping, so depths are from the height datum.
+    /// The text fields are in the second order. In the one survey we have like that, positions and heights were corrected for
+    /// every ping, so they are taken to be here, and depths are from the height datum.
     pub corrected: bool,
 }
 
@@ -84,7 +85,7 @@ impl RawFile {
         let (dz, ns) = (self.dz(), self.samples);
         let (low, high) = self.pings.iter().fold((f64::MAX, 0f64), |m, p| (m.0.min(p.start), m.1.max(p.start)));
         let long = ns + ((high - low) / dz).round() as usize;
-        if long > 100_000 { return Err(Error(format!("{}: the recording window moves by {:.0} m, too far to put on one record. Split the file there in ISE", self.name, high - low))); }
+        if long > 100_000 { return Err(Error(format!("{}: the recording window moves by {:.0} m, too far to put on one record. This tool can't read that yet", self.name, high - low))); }
         for p in &mut self.pings {
             let at = ((p.start - low) / dz).round() as usize;
             for s in [&mut p.lf, &mut p.hf] { let mut v = vec![0; long]; v[at..at + ns].copy_from_slice(s); *s = v; }
@@ -151,27 +152,31 @@ pub fn parse_as_stored(name: &str, b: &[u8]) -> Result<RawFile, Error> {
     if &b[..3] != b"SES" { return Err(bad("not an SES raw file")); }
     let h = &b[FILE_HEADER..];
     let ns = u32_at(h, 268) as usize;
-    if ns == 0 || ns > 100_000 || ns != u32_at(h, 272) as usize { return Err(bad("unexpected sample count")); }
+    const OTHER: &str = "the two channels don't match up. It may have no high channel, or come from a model this tool can't read yet";
+    if ns == 0 || ns > 100_000 { return Err(bad("unexpected sample count; the layout may differ")); }
+    if ns != u32_at(h, 272) as usize { return Err(bad(OTHER)); }
     let rec = PING_HEADER + 4 * ns;
     let mut f = RawFile {
         name: name.into(), samples: ns,
         sample_rate: u32_at(h, 256) as f64, sound_speed: u16_at(h, 238) as f64,
         lf_hz: u32_at(h, 203), hf_hz: u32_at(h, 218),
         trailing_bytes: (b.len() - FILE_HEADER) % rec, start: u32_at(h, 125) as f64,
-        // A heading here, with decimals, where the other layout has the single-digit fix quality.
-        corrected: text(h, 56, 11).contains('.'), ..Default::default()
+        ..Default::default()
     };
     if !(1000.0..1e7).contains(&f.sample_rate) || !(1300.0..1700.0).contains(&f.sound_speed) {
         return Err(bad("sample rate or sound speed out of range; the layout may differ"));
     }
     if f.start > 1000.0 { return Err(bad("recording start out of range; the layout may differ")); }
+    // A heading here, with decimals, where the other layout has the single-digit fix quality. A blank says nothing either way.
+    let seen: Vec<String> = h.chunks_exact(rec).map(|r| text(r, 56, 11)).filter(|t| !t.is_empty()).collect();
+    f.corrected = seen.iter().filter(|t| t.contains('.')).count() * 2 > seen.len();
     let (fix, height, heading) = if f.corrected { (68, 80, 56) } else { (56, 68, 80) };
     for (i, r) in h.chunks_exact(rec).enumerate() {
-        if u32_at(r, 268) as usize != ns { return Err(bad(&format!("sample count changes at ping {i}"))); }
+        if u32_at(r, 268) as usize != ns { return Err(bad(&if i == 1 { OTHER.into() } else { format!("sample count changes at ping {i}") })); }
         // Depths come from these, so a file where they change would be wrong from there on.
-        if u32_at(r, 256) as f64 != f.sample_rate || u16_at(r, 238) as f64 != f.sound_speed { return Err(bad(&format!("the sample rate or sound speed changes at ping {i}. Split the file there in ISE"))); }
+        if u32_at(r, 256) as f64 != f.sample_rate || u16_at(r, 238) as f64 != f.sound_speed { return Err(bad(&format!("the sample rate or sound speed changes at ping {i}. This tool can't read that yet"))); }
         // Filters take the length of a cycle from this.
-        if u32_at(r, 203) != f.lf_hz { return Err(bad(&format!("the low frequency changes from {} to {} kHz at ping {i}. Split the file there in ISE", f.lf_hz as f64 / 1000.0, u32_at(r, 203) as f64 / 1000.0))); }
+        if u32_at(r, 203) != f.lf_hz { return Err(bad(&format!("the low frequency changes from {} to {} kHz at ping {i}. This tool reads one low frequency a file", f.lf_hz as f64 / 1000.0, u32_at(r, 203) as f64 / 1000.0))); }
         let s = &r[PING_HEADER..];
         let deg = |v: f64| (v / 100.0).trunc() + (v % 100.0) / 60.0;
         // A receiver with no fix leaves these blank or sends zeros.
@@ -197,6 +202,9 @@ pub fn parse_as_stored(name: &str, b: &[u8]) -> Result<RawFile, Error> {
         if start > 1000.0 { return Err(bad(&format!("recording start out of range at ping {i}"))); }
         if start != f.start { f.moved += 1; }
     }
+    if f.pings.iter().find(|p| p.easting.is_finite() && p.northing.is_finite()).is_some_and(|p| p.easting.abs() <= 360.0 && p.northing.abs() <= 90.0) {
+        return Err(bad("its eastings and northings look like degrees. They need to be in metres"));
+    }
     Ok(f)
 }
 
@@ -216,11 +224,34 @@ pub fn details(f: &RawFile) -> String {
         fixes += &format!("[{i},{:.7},{:.7},{:.2},{:.2}]", p.lon + e / 111_320.0 / p.lat.to_radians().cos(), p.lat + n / 110_900.0, t[i][0], t[i][1]);
     }
     let clean = |s: &str| s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect::<String>();
-    format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"zero\":{:.4},\"start\":{},\"corrected\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"cut\":{},\"moved\":{},\"lost\":{},\"fixes\":[{fixes}]}}",
+    format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"zero\":{:.4},\"start\":{},\"corrected\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"partial\":{},\"moved\":{},\"lost\":{},\"no_height\":{},\"fixes\":[{fixes}]}}",
         clean(&q[0].date), clean(&q[0].time), q.len(), f.samples, f.dz(), f.zero, f.start, f.corrected, f.sample_rate, f.sound_speed, f.lf_hz, f.hf_hz, q[q.len() - 1].clock_ms.wrapping_sub(q[0].clock_ms) as f64 / 1000.0, len,
-        100.0 * q.iter().filter(|p| p.fix == 4).count() as f64 / q.len() as f64, f.trailing_bytes > 0, f.moved, lost(f))
+        100.0 * q.iter().filter(|p| p.fix == 4).count() as f64 / q.len() as f64, f.trailing_bytes > 0, f.moved, lost(f), no_height(f))
 }
 
+/// The UTM zone that a file's eastings and northings fit its longitudes and latitudes in. Empty where none does.
+pub fn zone(f: &RawFile) -> String {
+    let Some(p) = f.pings.iter().find(|p| p.lon.is_finite() && p.lat.is_finite() && p.easting.is_finite() && p.northing.is_finite()) else { return String::new() };
+    let (z, south) = (((p.lon + 180.0) / 6.0).floor() as i32 + 1, p.lat < 0.0);
+    // Krüger's series on the GRS80 ellipsoid, good to a millimetre.
+    let (a, flat) = (6_378_137.0f64, 1.0 / 298.257_222_101f64);
+    let n = flat / (2.0 - flat);
+    let (e, r) = ((flat * (2.0 - flat)).sqrt(), a / (1.0 + n) * (1.0 + n * n / 4.0 + n.powi(4) / 64.0));
+    let al = [n / 2.0 - 2.0 * n * n / 3.0 + 5.0 * n.powi(3) / 16.0, 13.0 * n * n / 48.0 - 3.0 * n.powi(3) / 5.0, 61.0 * n.powi(3) / 240.0];
+    let fits = |k: &i32| {
+        let (lat, l) = (p.lat.to_radians(), (p.lon - (*k * 6 - 183) as f64).to_radians());
+        let t = (lat.sin().atanh() - e * (e * lat.sin()).atanh()).sinh();
+        let (xi, eta) = (t.atan2(l.cos()), (l.sin() / (1.0 + t * t).sqrt()).atanh());
+        let (mut x, mut y) = (eta, xi);
+        for (j, v) in al.iter().enumerate() { let m = 2.0 * (j + 1) as f64; x += v * (m * xi).cos() * (m * eta).sinh(); y += v * (m * xi).sin() * (m * eta).cosh(); }
+        (500_000.0 + 0.9996 * r * x - p.easting).hypot(0.9996 * r * y + if south { 1e7 } else { 0.0 } - p.northing) < 10.0
+    };
+    [z, z - 1, z + 1].iter().find(|k| fits(k)).map_or(String::new(), |k| format!("{k} {}", if south { "S" } else { "N" }))
+}
+/// How many pings of a corrected file have no height, so the boat's motion stays in them.
+pub fn no_height(f: &RawFile) -> usize { if f.corrected { f.pings.iter().filter(|p| !p.height.is_finite()).count() } else { 0 } }
+/// Whether the high channel holds nothing at all, as when it was left out on packing.
+pub fn no_high(f: &RawFile) -> bool { f.pings.iter().all(|p| p.hf.iter().all(|v| *v == 0)) }
 /// How many pings have no GPS position of their own.
 pub fn lost(f: &RawFile) -> usize { f.pings.iter().filter(|p| !(p.easting.is_finite() && p.northing.is_finite())).count() }
 
@@ -448,7 +479,14 @@ mod tests {
         b.truncate(b.len() - 10);
         let f = parse("t", &b).unwrap();
         assert_eq!(f.pings.len(), 2);
-        assert!(f.trailing_bytes > 0);
+        assert!(f.trailing_bytes > 0 && details(&f).contains("\"partial\":true"));
+        // A file with one channel, and one placed in degrees.
+        let mut b = sample_file(3);
+        b[FILE_HEADER + 272] = 0;
+        assert!(parse("t", &b).unwrap_err().0.contains("no high channel"));
+        let mut b = sample_file(3);
+        for i in 0..3 { let at = FILE_HEADER + i * (PING_HEADER + 16); b[at + 92..at + 116].fill(0); b[at + 92..at + 98].copy_from_slice(b"115.86"); b[at + 104..at + 110].copy_from_slice(b"-32.04"); }
+        assert!(parse("t", &b).unwrap_err().0.contains("degrees"));
     }
 
     /// Like files from the second system: other field order, decimal degrees, heights, recording from 1 m.
@@ -481,6 +519,11 @@ mod tests {
         let g = parse_at("t", &b, 1575.0).unwrap();
         assert!(((bed as f64 - g.zero) * g.dz() - ((1.0 + 300.0 * 0.0078125) * 1.05 + 0.6)).abs() < 1e-6);
         assert_eq!(parse_as_stored("t", &b).unwrap().pings[1].lf[bed + 10], 9000);
+        // A blank heading on the first ping changes nothing, and a missing height is counted.
+        b[FILE_HEADER + 56..FILE_HEADER + 67].fill(0);
+        let second = FILE_HEADER + PING_HEADER + 4 * ns + 80; b[second..second + 12].fill(0);
+        let f = parse("t", &b).unwrap();
+        assert!(f.corrected && no_height(&f) == 1);
     }
 
     #[test]

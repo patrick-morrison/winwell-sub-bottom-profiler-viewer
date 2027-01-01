@@ -87,5 +87,5 @@ jobs:
           args: ${{ matrix.args }} --config src-tauri/release.conf.json
           tagName: ${{ github.ref_name }}
           releaseName: Desktop app ${{ github.ref_name }}
-          releaseBody: Pick the .dmg for a Mac, the .exe for Windows or the .AppImage for Linux. It updates itself after that.
+          releaseBody: Pick the .dmg for a Mac, the .exe for Windows or the .AppImage for Linux. It updates itself after that. An independent project, not made, endorsed or supported by Innomar.
           releaseDraft: true

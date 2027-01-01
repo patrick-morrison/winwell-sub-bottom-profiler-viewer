@@ -44,11 +44,12 @@ export function press(el, hit, menu, hold = () => true) {
 export function makeLabels(host, before, spots, open, menu, busy = () => []) {
   const layer = document.createElement('div'), was = new Map(); layer.className = 'names'; host.insertBefore(layer, before); let laid = [], near = null, from = null;
   function draw() {
-    const all = spots(); if (!all.length && !laid.length) return; laid = arrange(all, host.clientWidth, host.clientHeight, was, false, busy()); if (near && !laid.some(s => s.key === near)) near = null;
+    const all = spots(); if (!all.length && !laid.length) return; const full = busy(); laid = arrange(all, host.clientWidth, host.clientHeight, was, false, full); if (near && !laid.some(s => s.key === near)) near = null;
     while (layer.children.length > laid.length) layer.lastChild.remove(); while (layer.children.length < laid.length) layer.append(Object.assign(document.createElement('span'), { innerHTML: '<i></i><b></b>' }));
     laid.forEach((s, i) => {
       const e = layer.children[i], [dot, text] = e.children; dot.style.translate = `${s.x}px ${s.y}px`; text.style.translate = `${s.box[0]}px ${s.box[1]}px`;
-      const t = s.key === near ? s.all : s.text; if (text.textContent !== t) text.textContent = t; text.hidden = !s.side && s.key !== near; e.classList.toggle('near', s.key === near);
+      const t = s.key === near ? s.all : s.text; if (text.textContent !== t) text.textContent = t; text.hidden = !s.side && s.key !== near; dot.hidden = s.key !== near && full.some(b => meet([s.x - 4, s.y - 4, 8, 8], b)); // never on top of a measurement's numbers
+      e.classList.toggle('near', s.key === near);
     });
     host.classList.toggle('onname', !!near);
   }
@@ -64,10 +65,10 @@ export function makeLabels(host, before, spots, open, menu, busy = () => []) {
   return draw;
 }
 
-/** The same, on a figure w by h drawn at k times that. A dot with no room for its text, or named already, is left out. Returns where each one went. */
+/** The same, on a figure w by h drawn at k times that. A dot with no room for its text, under a measurement's numbers, or named already, is left out. Returns where each one went. */
 export function paintLabels(g, spots, w, h, k, dark, busy = []) {
   g.save(); g.font = font(k); g.textAlign = 'left'; g.textBaseline = 'middle'; g.lineJoin = 'round'; const [ink, edge] = dark ? ['#17202a', '#fff'] : ['#fff', '#000000b8'];
-  const all = arrange(spots, w, h, new Map(), true, busy).filter(s => s.side);
+  const all = arrange(spots, w, h, new Map(), true, busy).filter(s => s.side && !busy.some(b => meet([s.x - 4, s.y - 4, 8, 8], b)));
   for (const s of all) {
     // Text moved away from its dot gets a line back to it.
     const u = Math.max(s.box[0], Math.min(s.box[0] + s.box[2], s.x)), v = Math.max(s.box[1], Math.min(s.box[1] + s.box[3], s.y)); if (s.side === 'put' && Math.hypot(u - s.x, v - s.y) > OFF + 4) for (const [c, t] of [[edge, 3], [ink, 1.2]]) { g.beginPath(); g.moveTo(s.x * k, s.y * k); g.lineTo(u * k, v * k); g.strokeStyle = c; g.lineWidth = t * k; g.stroke(); }
