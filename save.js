@@ -18,7 +18,7 @@ export function makeSaver(app) {
   /** Labels for a map or the 3D: the ones this figure shows, where they were put. */
   const dress = list => list.filter(keeps).map(q => ({ ...q, put: shifted.names?.[idOf(q.key)] }));
   const placed = o => ({ ...o, places: shifted.places, labels: o.labels.map(q => ({ ...q, at: shifted.labels?.[idOf(q)] || q.at })), measures: o.measures.map(q => ({ ...q, by: shifted.measures?.[idOf(q)] || q.by })), near: (o.near || []).map(q => ({ ...q, ...(q.a ? { by: shifted.measures?.[idOf(q)] } : { at: shifted.labels?.[idOf(q)] }) })) });
-  let holder = null, map = null, home = null, turn = 0, before = '', editing = null, opening = false, styled = '', shown = null;
+  let holder = null, map = null, home = null, turn = 0, before = '', editing = null, opening = false, styled = '', shown = null, drew = ''; // `drew` is the kind of figure in the preview
   /** Puts the view being drawn on the page behind, so that it is set up and up to date. */
   async function turnTo() {
     const v = kind() === 'site' ? 'site' : 'lines'; if (app.view() !== v) { if (v === 'site') stage.replaceChildren('Preparing the 3D view'); await app.go(v); }
@@ -95,7 +95,7 @@ export function makeSaver(app) {
   let drag = null, settle = 0, due = false, hold = null;
   /** What is under the pointer on the section of the preview. */
   function thing(e) {
-    const c = stage.querySelector('canvas'), what = kind(); if (!c || opening) return null; const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * c.width, Y = (e.clientY - r.top) / r.height * c.height, edge = what === 'section' ? 0 : what === 'both' && sect ? c.height - sect.c.height : Infinity; if (x < 0 || Y < 0 || x > c.width || Y > c.height) return null;
+    const c = stage.querySelector('canvas'), what = kind(); if (!c || opening || drew !== what) return null; const r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * c.width, Y = (e.clientY - r.top) / r.height * c.height, edge = what === 'section' ? 0 : what === 'both' && sect ? c.height - sect.c.height : Infinity; if (x < 0 || Y < 0 || x > c.width || Y > c.height) return null;
     if (Y < edge) { const s = tags.k, q = tags.list.findLast(({ box: b }) => x / s > b[0] - 2 && x / s < b[0] + b[2] + 2 && Y / s > b[1] - 2 && Y / s < b[1] + b[3] + 2); return q ? { x: x / s, y: Y / s, t: q, id: idOf(q.key), what: 'names' } : { x, y: Y }; }
     if (!sect) return null; const y = Y - edge, f = sect.frame, within = ({ box: b }) => x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3];
     const q = sect.frame.names.findLast(within), p = !q && sect.frame.plates.find(within); return q ? { x, y, q, id: idOf(q.key), what: q.key.a ? 'measures' : 'labels' } : p ? { x, y, p, id: p.id, what: 'places' } : x > f.l && x < f.l + f.w && y > f.t && y < f.t + f.h ? { x, y, line: true } : { x, y };
@@ -103,10 +103,10 @@ export function makeSaver(app) {
   const put = (what, id, v) => { const all = { ...shifted[what] }; if (v) all[id] = v; else delete all[id]; shifted = { ...shifted, [what]: all }; if (!Object.keys(all).length) delete shifted[what]; };
   /** Draws the section of the preview again with things where they are now. */
   function again() {
-    const c = stage.querySelector('canvas'); if (!c) return; sect.frame = drawSection(sect.c, sect.image, placed(sect.o)); if (c !== sect.c) { const y = c.height - sect.c.height; c.getContext('2d').drawImage(sect.c, 0, y); letter(c.getContext('2d'), sect.k, 'b', y); }
+    const c = stage.querySelector('canvas'); if (!c || drew !== kind()) return; sect.frame = drawSection(sect.c, sect.image, placed(sect.o)); if (c !== sect.c) { const y = c.height - sect.c.height; c.getContext('2d').drawImage(sect.c, 0, y); letter(c.getContext('2d'), sect.k, 'b', y); }
   }
   /** The map of the preview again, from the hidden one. */
-  function mapAgain() { if (!shown || !map) return; const g = shown.c.getContext('2d'); g.drawImage(stamp(shown.w, shown.h, shown.k), 0, 0); if (kind() === 'both') letter(g, shown.k, 'a', 0); }
+  function mapAgain() { if (!shown || !map || drew !== kind()) return; const g = shown.c.getContext('2d'); g.drawImage(stamp(shown.w, shown.h, shown.k), 0, 0); if (kind() === 'both') letter(g, shown.k, 'a', 0); }
   /** The section again after it was moved or zoomed. */
   const recut = app.latest(async () => { if (!sect || !box.open) return; Object.assign(sect, await cut(sect.k, 0)); again(); });
   function carryOn(e) {
@@ -122,7 +122,7 @@ export function makeSaver(app) {
     again();
   }
   stage.ondblclick = e => { const t = thing(e); if (!t?.what) return; put(t.what, t.id, null); if (t.what !== 'names') again(); else if (kind() === 'site') show(); else mapAgain(); };
-  const spot = e => { if (!shown || !map || opening) return null; const r = shown.c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * shown.w, y = (e.clientY - r.top) / r.height * shown.full; return x >= 0 && y >= 0 && x <= shown.w && y <= shown.h ? [x, y] : null; };
+  const spot = e => { if (!shown || !map || opening || drew !== kind()) return null; const r = shown.c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * shown.w, y = (e.clientY - r.top) / r.height * shown.full; return x >= 0 && y >= 0 && x <= shown.w && y <= shown.h ? [x, y] : null; };
   function moved() {
     turn++; const from = app.map(); from.jumpTo({ center: map.getCenter(), zoom: map.getZoom() - closer(shown.w, shown.h) });
     if (!due) { due = true; map.once('render', () => { due = false; mapAgain(); }); } map.triggerRepaint();
@@ -152,7 +152,7 @@ export function makeSaver(app) {
     $('save-px').textContent = big ? `${p.W} × ${p.H} px is too large. Lower the size or resolution to stay under ${MOST} px.` : `${p.W} × ${p.H} px`; $('save-px').classList.toggle('warn', big); ready(ok); if (!ok) return;
     try {
       const room = Math.min((stage.clientWidth - 6) / p.w, (stage.clientHeight - 6) / p.h), k = Math.min(p.k, room * devicePixelRatio), c = await draw({ ...p, k });
-      if (mine !== turn || !box.open) return; c.style.width = `${p.w * room}px`; c.style.height = `${p.h * room}px`; stage.replaceChildren(c); shown = map && (kind() === 'map' || kind() === 'both') ? { c, k, w: p.w, h: kind() === 'both' ? half(p.h) : p.h, full: p.h } : null; fit();
+      if (mine !== turn || !box.open) return; c.style.width = `${p.w * room}px`; c.style.height = `${p.h * room}px`; stage.replaceChildren(c); drew = kind(); shown = map && (kind() === 'map' || kind() === 'both') ? { c, k, w: p.w, h: kind() === 'both' ? half(p.h) : p.h, full: p.h } : null; fit();
     } catch (x) { console.error(x); if (mine === turn && box.open) { stage.replaceChildren(); $('save-px').textContent = x.message; $('save-px').classList.add('warn'); } }
   });
   /** Which line the figure shows. A title typed in can have it added. */
@@ -205,7 +205,8 @@ export function makeSaver(app) {
   $('save-copy').onclick = () => { editing = null; $('save-name').value = ''; list(); };
   $('save-kind').onchange = () => { size(); fit(); };
   const naming = e => e.target.id === 'save-name';
-  form.oninput = e => { if (naming(e)) return; if (e.target.id === 'save-title') tellLine(); if (e.target.id === 'save-w' || e.target.id === 'save-h') SIZES[kind()] = [+$('save-w').value, +$('save-h').value]; show(); };
+  // A new kind brings its own size, so it is drawn once that is set, on change.
+  form.oninput = e => { if (naming(e) || e.target.id === 'save-kind') return; if (e.target.id === 'save-title') tellLine(); if (e.target.id === 'save-w' || e.target.id === 'save-h') SIZES[kind()] = [+$('save-w').value, +$('save-h').value]; show(); };
   form.onchange = e => { if (!naming(e)) show(); };
   /** While a picture is being made, Save figure waits for it. */
   let making = false, then = false;
