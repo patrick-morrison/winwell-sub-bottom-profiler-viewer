@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 pub mod bed;
 pub mod filter;
 pub mod pack;

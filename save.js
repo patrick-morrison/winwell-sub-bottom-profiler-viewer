@@ -31,14 +31,14 @@ export async function recipeIn(file) {
 
 /** app: what the window needs from the rest of the page. */
 export function makeSaver(app) {
-  const box = $('save'), stage = $('save-stage'), form = box.querySelector('form'), kind = () => $('save-kind').value, on = id => $(id).checked && !$(id).closest('label').hidden, TICKS = [...$('save-ticks').querySelectorAll('input'), $('save-recipe')].map(e => e.id), ready = ok => { $('save-go').disabled = $('save-keep').disabled = !ok; };
+  const box = $('save'), stage = $('save-stage'), form = box.querySelector('form'), kind = () => $('save-kind').value, on = id => $(id).checked && !$(id).closest('label').hidden, TICKS = [...$('save-ticks').querySelectorAll('input'), $('save-recipe')].map(e => e.id), ready = ok => { $('save-go').disabled = $('save-keep').disabled = $('save-caption').disabled = !ok; };
   /** The labels a figure keeps, by their text, or null for all of them. */
   let only = null; const keeps = q => !only || only.includes(q.text);
   /** Where things were dragged to in this figure: labels and measurements by what they mark, the scale bar and legend as shares of the section. */
-  let shifted = {}, sect = null, tags = { k: 1, list: [] }; const idOf = q => q.a ? `${q.a.m.toFixed(1)} to ${q.b.m.toFixed(1)}` : `${q.text} ${q.m.toFixed(1)}`;
+  let shifted = {}, sect = null, tags = { k: 1, list: [] }; const idOf = q => q.of ? `near ${idOf(q.of)}` : Array.isArray(q.a) ? [...q.a, ...q.b].map(v => v.toFixed(1)).join(' ') : q.a ? `${q.a.m.toFixed(1)} to ${q.b.m.toFixed(1)}` : `${q.text} ${q.m.toFixed(1)}`;
   /** Labels for a map or the 3D: the ones this figure keeps, where they were put. */
   const dress = list => list.filter(keeps).map(q => ({ ...q, put: shifted.names?.[idOf(q.key)] }));
-  const placed = o => ({ ...o, places: shifted.places, labels: o.labels.map(q => ({ ...q, at: shifted.labels?.[idOf(q)] || q.at })), measures: o.measures.map(q => ({ ...q, by: shifted.measures?.[idOf(q)] || q.by })) });
+  const placed = o => ({ ...o, places: shifted.places, labels: o.labels.map(q => ({ ...q, at: shifted.labels?.[idOf(q)] || q.at })), measures: o.measures.map(q => ({ ...q, by: shifted.measures?.[idOf(q)] || q.by })), near: (o.near || []).map(q => ({ ...q, ...(q.a ? { by: shifted.measures?.[idOf(q)] } : { at: shifted.labels?.[idOf(q)] }) })) });
   let holder = null, map = null, turn = 0, before = '', editing = null, opening = false, styled = '', shown = null;
   /** Puts the view being drawn on the page behind, so that it is set up and up to date. */
   async function turnTo() {
@@ -87,7 +87,7 @@ export function makeSaver(app) {
   /** The part of the line on screen, with what this figure shows of it. */
   async function cut(k, wide) {
     const { image, options: o } = await app.section(k, wide);
-    o.labels = on('save-labels') ? o.labels.filter(keeps) : []; o.active = o.last = null; if (!on('save-measures')) o.measures = []; if (!on('save-bed')) o.seabed = null;
+    o.labels = on('save-labels') ? o.labels.filter(keeps) : []; o.active = o.last = null; o.near = o.near.filter(q => on(q.a ? 'save-measures' : 'save-labels') && (q.a || keeps(q))); if (!on('save-measures')) o.measures = []; if (!on('save-bed')) o.seabed = null;
     o.title = on('save-titled') ? $('save-title').value.trim() || o.title : ''; o.show = { ends: on('save-ends'), scale: on('save-scale'), depths: on('save-depths') };
     return { image, o };
   }
@@ -222,7 +222,12 @@ export function makeSaver(app) {
   /** Keeps the figure in the list. */
   form.onsubmit = e => {
     e.preventDefault(); if ($('save-keep').disabled) return;
-    try { const f = app.figures(), q = note(); if (editing) f[f.indexOf(editing)] = q; else f.push(q); fresh(); close(); app.say('Saved under Figures'); } catch (x) { fail(x); }
+    try { const f = app.figures(), q = note(); if (editing) { if (editing.id) q.id = editing.id; f[f.indexOf(editing)] = q; } else f.push(q); fresh(); close(); app.say(app.kept); } catch (x) { fail(x); }
+  };
+  /** Words for under the figure: what it shows and how it was made. */
+  $('save-caption').onclick = async () => {
+    const t = app.caption(kind(), { tall: kind() === 'section' || kind() === 'both' ? sect?.frame.tall : 0, photo: on('save-photo'), slice: on('save-slice'), bed: on('save-bed') }), b = $('save-caption');
+    try { await navigator.clipboard.writeText(t); b.textContent = 'Copied'; } catch { prompt('Copy this caption', t); } setTimeout(() => { b.textContent = 'Copy caption'; }, 1500);
   };
   /** Downloads the picture. The window stays open. */
   $('save-go').onclick = async () => {

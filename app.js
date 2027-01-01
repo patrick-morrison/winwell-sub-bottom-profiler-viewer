@@ -1,9 +1,9 @@
 import { drawSection, measured, reference, relief, heights, strength, metres } from './figure.js';
 import { palettes, colour, onBlack } from './palettes.js';
 import { sections, trim, utm } from './cuts.js';
-import { methods } from './methods.js';
+import { methods, caption } from './methods.js';
 import { makeSaver, recipeIn } from './save.js';
-import { makeLabels, press } from './labels.js';
+import { makeLabels, press, soon as atFrame } from './labels.js';
 import { phone, pinch, makePhone } from './phone.js';
 import { TILES, CLOSEST, CREDIT, photoOver } from './photo.js';
 
@@ -40,17 +40,17 @@ function latest(f) {
   return () => { if (running) again = true; else running = (async () => { try { do { again = false; await f(); } while (again); } catch (e) { console.error(e); say(e.message, true); } finally { running = null; } })(); return running; };
 }
 /** At most once per screen refresh. */
-function frameOnce(f) { let due = 0; return () => { due ||= requestAnimationFrame(() => { due = 0; f(); }); }; }
-function download(url, name) { if (desk) return desk.export(url, name); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 5000); }
+function frameOnce(f) { let due = false; return () => { if (due) return; due = true; atFrame(() => { due = false; f(); }); }; }
+function download(url, name) { if (desk?.export) return desk.export(url, name); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); if (url.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(url), 5000); }
 const slug = s => s.replace(/[^\w\-]+/g, '_');
 
 // ---- state --------------------------------------------------------------
-let desk = null, loads = 0; // the desktop app's own files and projects, and how many lots of files are being opened
+let desk = null, loads = 0; // where work is kept, in the desktop app, and how many lots of files are being opened
 const WORK = window.__TAURI__ ? 'project' : 'workspace';
 const lines = [];
 let now = null, frame = null, home = null, tool = '', draft = null;
-let map = null, fit = null, crossMap = null, spans = [];
-let sea = false, seaMap = null, lift = 0;
+let map = null, fit = null, crossMap = null, spans = [], tapes = [];
+let sea = false, seaMap = null, lift = 0, seaWay = null; // how positive numbers in the multibeam are read, and whether the bed bears that out
 let volume = null, site = null, wantBuild = false, stock = null, example = '', saved = null, listed = null;
 const siteName = () => $('site').value.trim() || 'Site';
 /** Import settings. 0 leaves it to the file. */
@@ -105,7 +105,8 @@ const takeFiles = attempt(async list => {
     const name = saved?.example || extra.find(q => q.recipe)?.recipe.example, x = !lines.length && name && (await listed).find(q => q.name === name);
     if (x) await [...$('examples').children].find(b => b.textContent === x.name).onclick(); else if (lines.length) await settle(); return;
   }
-  const raw = list.filter(f => /\.(raw|sbpk)$/i.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
+  const whole = new Set(list.filter(f => /\.raw$/i.test(f.name)).map(f => stem(f.name))); // a packed copy beside its .raw is the same line
+  const raw = list.filter(f => /\.raw$/i.test(f.name) || /\.sbpk$/i.test(f.name) && !whole.has(stem(f.name))).sort((a, b) => a.name.localeCompare(b.name)), text = list.filter(f => /\.(txt|xyz|asc|csv|pts)$/i.test(f.name));
   const other = list.filter(f => /\.sbpv$/i.test(f.name)).slice(0, 1), ascii = []; let seaFile = null;
   // Four numbers a row is a sub-bottom export; three is multibeam.
   for (const f of text) {
@@ -114,19 +115,19 @@ const takeFiles = attempt(async list => {
   }
   if (!other.length) other.push(...ascii);
   if (!raw.length && !other.length && !seaFile) throw new Error('No .raw or X Y Z text files there');
+  desk?.mayAdd?.();
   if (raw.length) await addRaw(raw);
   if (seaFile) await addSea(seaFile);
   if (other.length) await openVolume(other, (other.length > 1 ? other[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '') : other[0].name).replace(/\.\w+$/, '').replace(/_/g, ' ').replace(/^\w/, c => c.toUpperCase()));
   if (lines.length) await settle();
 });
 async function addSea(file) {
-  say('Reading the multibeam'); await ask('seabed', { file }); sea = true; seaName = file.name; seaFile = file;
+  say('Reading the multibeam'); await readSea(file); seaName = file.name; seaFile = file; desk?.added?.('sea', [file]);
   if (!lines.length && !volume) return say('Multibeam is ready. Now add lines from the same site.');
   if (lines.length) await gridSea();
   if (volume) { await seaIn3D(); $('s-sea').checked = !$('s-seabox').hidden; cut(); }
   const ok = seaMap || (volume && !$('s-seabox').hidden); say(ok ? 'Multibeam added' : 'That multibeam does not cover this site', !ok);
 }
-for (const id of ['seafile', 'seafile3']) $(id).onchange = attempt(async e => { const f = e.target.files[0]; e.target.value = ''; if (f) await addSea(f); askFor(false); });
 /** Moves a line's positions from the antenna to the transducer. Distance along the line stays as it was, so labels keep to their echoes. */
 function seat(l) {
   const { path: p, fixes: f } = l.own, { ahead, right } = tuned; if (l.corrected || (!ahead && !right)) { l.path = p; l.fixes = f; return; }
@@ -142,10 +143,11 @@ function makeLine(id, name, file, m) {
   const head = name.match(/_(T\d+)\.\w+$/)?.[1]; // one of several transducers side by side
   // Corrected eastings and northings are better than the longitude and latitude stored beside them.
   if (m.corrected && a) { const to = utm(Math.floor((a[1] + 180) / 6) + 1, a[2] < 0); m.fixes = m.fixes.map(f => [f[0], ...to(f[3], f[4]), f[3], f[4]]); }
-  const l = { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 }; l.own = { path, fixes: l.fixes }; l.datum = l.zero; l.known = m.lower; l.lower = 0; seat(l); return l;
+  const l = { id, file, name, zero: 4, start: 0, run: m.time ? [name.match(/\d{8}_(\d{6})/)?.[1] || m.time.replaceAll(':', ''), head].filter(Boolean).join(' ') : name, on: m.length > 3, labels: [], measures: [], crop: null, path, ...m, length: Math.max(m.length, 0.1), bearing: a && b ? Math.atan2(b[3] - a[3], b[4] - a[4]) * 180 / Math.PI : 0 }; l.own = { path, fixes: l.fixes }; l.datum = l.zero; l.born = { dz: l.dz, zero: l.zero }; l.known = m.lower; l.lower = 0; seat(l); return l;
 }
+let unread = ''; // files that could not be read, said again once the first 3D is built
 async function addRaw(raw) {
-  if (!lines.length || isCut()) await tune(saved?.import);
+  if (!lines.length || isCut()) await tune(saved?.import || desk?.import);
   if (isCut()) { lines.length = 0; figures = []; now = home = owed = null; document.body.classList.remove('cuts'); }
   const bad = [], todo = raw.filter(f => !lines.some(l => l.name === f.name)), first = lines.length ? Math.max(...lines.map(l => l.id)) + 1 : 1; let next = 0, done = 0;
   await Promise.all(pool.map(async w => {
@@ -158,9 +160,11 @@ async function addRaw(raw) {
     }
   }));
   if (!lines.length) throw new Error(bad[0] || 'Nothing could be read');
+  desk?.added?.('line', todo.filter(f => lines.some(l => l.name === f.name)));
   if (tuned.level) await rematch();
-  if ($('site').value === 'Site name') $('site').value = raw[0].name.replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
-  openLines(); offerHow(); say(bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '', bad.length);
+  if ($('site').value === 'Site name') $('site').value = stem(lines[0].name).replace(/[_ ]*\d{8}_\d{6}.*$/, '').replace(/^SBET$/, '').replace(/_/g, ' ').replace(/\w\S*/g, w => w[0] + w.slice(1).toLowerCase()) || 'Site';
+  unread = bad.length ? `${bad.length} file${bad.length > 1 ? 's' : ''} could not be read. ${bad[0]}` : '';
+  openLines(); offerHow(); say(unread, unread);
   await drawMap(); await gridSea(); await settle(); wantBuild = true; pump();
 }
 /** Runs that began at the same time on different days get the day as well. */
@@ -173,16 +177,18 @@ function openLines(start) {
   crossMap = null; fitCoordinates(); show('lines'); listLines(); pick(now || lines.find(l => l.run === start) || [...lines].filter(l => l.on).sort((a, b) => crossing(b) - crossing(a))[0] || lines[0]);
 }
 for (const id of ['files', 'files2', 'files3', 'loadwork', 'loadwork2']) $(id).onchange = e => { addFiles(e.target.files); e.target.value = ''; };
-/** How much deeper each line lies than the rest, m, from the bed where lines cross. On a tidal site this is the tide. */
+/** How much deeper each line lies than the rest, m, from the bed where lines cross. On a tidal site this is the tide. Nothing for a line that meets too few others. */
 let matched = null; // the middle gap where lines cross, before and after
 async function lowness() {
   matched = null; if (!tuned.level || isCut()) return lines.map(() => 0);
   // An example's lines come with theirs, worked out for its usual settings.
   if (stock?.matched && lines.every(l => l.known != null) && ['sound', 'ahead', 'right'].every(k => tuned[k] === base()[k])) { matched = stock.matched; return lines.map(l => l.known); }
+  const same = desk?.sameKey?.(lines.map(l => l.name), ['depths', tuned.sound, tuned.ahead, tuned.right]), had = same && await desk.made(same).then(f => f && f.text()).then(t => t && JSON.parse(t)).catch(() => null);
+  if (had && lines.every(l => stem(l.name) in had.lower)) { matched = had.matched; return lines.map(l => had.lower[stem(l.name)]); }
   const all = [...lines], traces = []; let next = 0, done = 0;
   await Promise.all(pool.map(async w => { while (next < all.length) { const n = next++, { id, file } = all[n]; traces[n] = await w.ask('trace', { line: { id, file } }); say(`Matching line depths, ${++done} of ${all.length}`); } }));
   const r = [...new Float64Array(await ask('shifts', { traces: await new Blob([new Uint32Array([all.length, ...traces.map(t => t.byteLength)]), ...traces]).arrayBuffer() }))];
-  [matched] = [r.splice(-2)]; say(''); return lines.map(l => r[all.indexOf(l)] || 0);
+  [matched] = [r.splice(-3)]; say(''); if (same) desk.keepMade(same, async () => JSON.stringify({ matched, lower: Object.fromEntries(all.map((l, i) => [stem(l.name), r[i]])) })); return lines.map(l => r[all.indexOf(l)]);
 }
 /** Sets a line's depths for the sound speed in use and how much deeper it lies. Echo times stay, so what is marked on it stays with its echoes. */
 function redepth(l, lower) {
@@ -193,7 +199,7 @@ function redepth(l, lower) {
   for (const p of [...l.labels.flatMap(q => q.at ? [q, q.at] : [q]), ...l.measures.flatMap(q => [q.a, q.b])]) p.d = f(p.d);
   if (l.crop) { l.crop.from = tidy(f(l.crop.from)); l.crop.to = tidy(f(l.crop.to)); } if (l === now && home && l.dz !== dz) home = home.map(d => tidy(f(d)));
 }
-async function rematch() { const low = await lowness(); lines.forEach((l, i) => redepth(l, low[i])); }
+async function rematch() { const low = await lowness(); lines.forEach((l, i) => { l.loose = low[i] == null || Number.isNaN(low[i]); redepth(l, low[i] || 0); }); showTapes(); }
 let drags = 0;
 addEventListener('dragenter', e => { e.preventDefault(); drags++; document.body.classList.add('dragging'); });
 addEventListener('dragleave', () => { if (--drags <= 0) { drags = 0; document.body.classList.remove('dragging'); } });
@@ -236,6 +242,12 @@ function setZone() {
   const [e, n] = volume.info.area, [z, h] = $('zone').value.split(' '); local = !(e >= 1e5 && e < 1e6 && n >= 1e4 && n < 1e7);
   toLL = local ? (x, y) => [(x - e) / 111320, (y - n) / 110574] : utm(+z, h === 'S'); document.body.classList.toggle('local', local);
 }
+/** The UTM zone raw files place themselves in: the one where their east and north match their longitude and latitude. Empty where none does. */
+function ownZone() {
+  const f = lines.find(l => !l.cut)?.own.fixes[0]; if (!f) return ''; const z = Math.floor((f[1] + 180) / 6) + 1, south = f[2] < 0;
+  const k = [z, z - 1, z + 1].find(k => { const [lon, lat] = utm(k, south)(f[3], f[4]); return Math.abs(lon - f[1]) < 1e-4 && Math.abs(lat - f[2]) < 1e-4; }); return k ? `${k} ${south ? 'S' : 'N'}` : '';
+}
+const zoneNow = () => lines.length && !isCut() ? ownZone() : local ? '' : $('zone').value;
 function rezone() { setZone(); for (const l of lines) l.fixes = l.path.map(p => georef(p[1], p[2])); fitCoordinates(); }
 $('zone').append(...['S', 'N'].flatMap(h => Array.from({ length: 60 }, (_, i) => new Option(`${i + 1} ${h}`)))); $('zone').value = '50 S';
 try { const z = localStorage.getItem('zone'); if (z) $('zone').value = z; } catch { /* storage is off */ }
@@ -319,12 +331,14 @@ function setDepth() { if (!now || !home) return; const r = range(); $('from').va
 /** The strength below which echoes are hidden, the same on lines and in 3D. The 3D's scale starts above the weakest echoes, so the first quarter of the slider brings those in on lines. Until there is a 3D to set it, a quarter of what counts as strong. */
 const cutAt = (g, level) => { const t = (level - 1) / 254; return t < 0.01 ? 0 : Math.exp(g[0] + t * (g[1] - g[0])) * Math.min(1, t * 4) ** 2; };
 function hidden(ref) { const g = volume?.info.log || stock?.log; return g ? cutAt(g, limits().level) : ref / 4; }
+/** Which way the part of a line on show runs, degrees from north. Parts too short to tell take the whole line's. */
+function heading(l, { a, b }) { const p = place(l, Math.max(0, a)), q = place(l, Math.min(l.length, b)); return Math.hypot(q[0] - p[0], q[1] - p[1]) < 1 ? l.bearing : Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI; }
 /** Where each label on screen sits from its point, so they hold still as a view slides. */
 const settled = new WeakMap();
 function options(l, scale, bare) {
   const r = l.crop && !bare ? l.crop : { a: 0, b: l.length, from: home[0], to: home[1] }, s = l.image, k = `${s.key} ${home}`;
   if (l.refKey !== k) { l.ref = reference(s, ...home); l.refKey = k; }
-  return { ...r, scale, bare, bearing: l.bearing, ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: l.labels, active: draft || grab?.key, last: bare ? null : settled, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}` };
+  return { ...r, scale, bare, bearing: heading(l, r), ref: l.ref, gain: val('gain'), even: $('l-even').checked, fixed: kind() === 'raw' && $('f-way').value === 'report', hide: hidden(l.ref), palette: $('palette').value, labels: l.labels.filter(q => !changing(l, q)).concat(typing?.l === l && typing.text.trim() && !bare ? [typing] : []), near: bare ? [] : [...($('l-near').checked ? nearby(l) : []), ...drafts().filter(t => t.l === l && t.text)], active: draft || grab?.key, last: bare ? null : settled, measures: draft && l === now ? [...l.measures, draft] : l.measures, seabed: $('l-sea').checked && !bare ? profile(l) : null, title: `${siteName()}, ${called(l)}`, axis: `Depth${depthFrom(l) && ` below ${depthFrom(l)}`}` };
 }
 const sharp = (l, o) => l.close?.key === l.image.key && l.close.a <= o.a + 1e-6 && l.close.b >= o.b - 1e-6 ? l.close : l.image;
 const paint = frameOnce(() => {
@@ -335,7 +349,7 @@ const paint = frameOnce(() => {
     const [x, y, u, v] = t.box.map(q => q / k), top = draft.by?.d > 0 ? y + v + 5 : y - 30, fits = top > 2 && top < c.clientHeight - 28; $('keep').style.left = `${fits ? x + u / 2 : x + u + 90 < c.clientWidth ? x + u + 44 : x - 44}px`; $('keep').style.top = `${fits ? top : y - 1}px`; }
 });
 new ResizeObserver(paint).observe($('secbox'));
-for (const id of ['palette', 'gain', 'l-sea', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
+for (const id of ['palette', 'gain', 'l-sea', 'l-near', 'site']) $(id).addEventListener('input', () => { paint(); showFence(); });
 for (const id of ['from', 'to']) $(id).addEventListener('input', () => {
   if (!home || $('from').value === '' || $('to').value === '' || val('to') < val('from') + 0.1) return;
   const r = range(), put = (k, i) => { if (Math.abs(val(k) - r[k]) < 0.006) return; if (now.crop) now.crop[k] = val(k); else home[i] = val(k); }; put('from', 0); put('to', 1); paint(); showFence();
@@ -355,7 +369,7 @@ function setWay(way) {
   for (const k of STEPS) $(k).dispatchEvent(new Event('input')); cutSoon();
 }
 $('f-way').onchange = () => { chosen = false; setWay($('f-way').value); };
-const nameWay = () => { if (['f-water', 'f-multi', 'f-swell', 'f-gain'].some(k => +$(k).value)) $('more-f').open = true; $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').selectedOptions[0].textContent}` : ''; };
+const nameWay = () => { if (['f-water', 'f-multi', 'f-swell', 'f-gain'].some(k => +$(k).value)) $('more-f').open = true; $('f-way').value = Object.keys(WAYS).find(k => { const w = wayOf(k); return STEPS.every(q => held(q) === w[q]); }) || 'own'; $('how-way').textContent = kind() === 'raw' ? `: ${$('f-way').value === 'none' ? 'none' : $('f-way').selectedOptions[0].textContent.split(',')[0].toLowerCase()}` : ''; };
 for (const k of STEPS) $(k).addEventListener('input', nameWay);
 for (const e of $('parts').querySelectorAll('[id^=f-],#hf')) {
   const o = e.parentElement.querySelector('output'), tell = () => { if (o) o.textContent = /^f-(stack|median)$/.test(e.id) ? (+e.value > 1 ? e.value : 'off') : e.id === 'f-cut' ? (+e.value ? `${e.value}%` : 'off') : +e.value ? `${e.value}${{ 'f-agc': ' m', 'f-multi': '%', 'f-swell': ' s', 'f-gain': ' dB' }[e.id] || '×'}` : 'off'; };
@@ -378,7 +392,12 @@ function evenUp(l) { if (!$('l-even').checked || l.crop || !home || view() !== '
 $('l-even').addEventListener('input', () => { if (!now || !home) return; for (const l of lines) if (l.crop?.auto) l.crop = null; if ($('l-even').checked && now.crop) crop(now.crop); else { evenUp(now); crop(now.crop); } });
 function crop(c) { if (c && !c.auto && $('l-even').checked) c = fill(now, c); now.crop = c; setDepth(); marks(); paintNow(); paint(); detail(); }
 $('full').onclick = () => crop(null); $('sec').ondblclick = () => { if (tool !== 'label' && now?.crop) crop(null); };
-$('clear').onclick = () => { draft = null; now.labels = []; now.measures = []; marks(); paint(); };
+$('clear').onclick = () => { draft = null; const l = now, n = l.labels.length + l.measures.length; canUndo(l, `${inWords([[l.labels.length, 'label'], [l.measures.length, 'measurement']].filter(q => q[0]).map(q => plural(...q)))} removed`); l.labels = []; l.measures = []; marks(); paint(); showSide(); };
+/** Offers to put back the labels and measurements a line has now, for a while after they are removed. */
+function canUndo(l, text) {
+  const was = { labels: l.labels, measures: l.measures }; offerUndo(text, () => { for (const k of ['labels', 'measures']) l[k] = [...was[k], ...l[k].filter(q => !was[k].includes(q))]; if (lines.includes(l)) pick(l); marks(); paint(); showSide(); });
+}
+function offerUndo(text, back) { const e = $('undo'); clearTimeout(offerUndo.t); e.hidden = false; e.firstChild.textContent = text; e.lastChild.textContent = 'Undo'; e.lastChild.onclick = () => { e.hidden = true; back(); }; offerUndo.t = setTimeout(() => { e.hidden = true; }, 9000); }
 /** Where the pointer is: pixels in the box, metres along, metres deep. */
 function under(e, clamp) {
   if (!frame || !now?.image) return null; const r = $('sec').getBoundingClientRect(), k = frame.k; let x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k;
@@ -389,9 +408,10 @@ let from = null, grab = null, pan = null;
 /** The label or measurement under the pointer. */
 /** A finger is less exact than a mouse, so it catches things from further off. */
 const finger = e => e.pointerType === 'touch' ? 1.8 : 1;
-function itemAt(e) { const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return now?.image && frame?.names.findLast(({ box: b, ...q }) => (x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3]) || Math.hypot(q.x - x, q.y - y) < 8 * k * finger(e)); }
+/** The label or measurement under the pointer, or with `close` one that is on another line or in the 3D. */
+function itemAt(e, close) { const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; return now?.image && frame?.names.findLast(({ box: b, ...q }) => !q.key.of === !close && ((x > b[0] && x < b[0] + b[2] && y > b[1] && y < b[1] + b[3]) || Math.hypot(q.x - x, q.y - y) < 8 * k * finger(e))); }
 /** The end of a measurement, or the point of a label, under the pointer. */
-function endAt(e) { const over = itemAt(e); const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; if (over && !over.key.a) return !tool && Math.hypot(over.x - x, over.y - y) < 9 * k * finger(e) ? { key: over.key, end: 'point' } : null; for (const { key, ends } of now?.image && frame ? [...frame.names].reverse() : []) { const i = ends ? ends.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 11 * k * finger(e)) : -1; if (i >= 0) return { key, end: 'ab'[i] }; } return null; }
+function endAt(e) { const over = itemAt(e); const r = $('sec').getBoundingClientRect(), k = frame?.k || 1, x = (e.clientX - r.left) * k, y = (e.clientY - r.top) * k; if (over && !over.key.a) return !tool && Math.hypot(over.x - x, over.y - y) < 9 * k * finger(e) ? { key: over.key, end: 'point' } : null; for (const { key, ends } of now?.image && frame ? [...frame.names].reverse() : []) { const i = ends && !key.of ? ends.findIndex(p => Math.hypot(p[0] - x, p[1] - y) < 11 * k * finger(e)) : -1; if (i >= 0) return { key, end: 'ab'[i] }; } return null; }
 /** A point pulled level with, or straight below, the other end when it is nearly there. */
 function square(o, p) { const k = frame.k, x = Math.abs(frame.x(o.m) - frame.x(p.m)), y = Math.abs(frame.y(o.d) - frame.y(p.d)); return { ...p, ...(y < 6 * k && x > 4 * y && { d: o.d }), ...(x < 6 * k && y > 4 * x && { m: o.m }) }; }
 const fitIn = (a, b, hi) => { const w = Math.min(b - a, hi); a = Math.max(0, Math.min(hi - w, a)); return [a, a + w]; };
@@ -406,7 +426,7 @@ function zoomAt(p, k) {
 }
 const middle = q => q.a ? { m: (q.a.m + q.b.m) / 2, d: (q.a.d + q.b.d) / 2 } : q;
 // A new measurement is temporary. It goes when you measure again, press Escape or change line, unless it is kept.
-$('k-keep').onclick = () => { if (draft) now.measures.push(draft); draft = null; marks(); paint(); };
+$('k-keep').onclick = () => { if (draft) { if ($('f-rise').checked && kind() === 'raw' && Math.abs(draft.a.d - draft.b.d) > 0.02) say('Sharpen layers is on, so this is not a true thickness. Turn it off to measure one.'); now.measures.push(draft); } draft = null; marks(); paint(); };
 $('k-drop').onclick = () => { draft = null; paint(); };
 /** A measurement started from the menu: it follows the pointer until the next click. */
 let anchor = null;
@@ -414,14 +434,15 @@ let anchor = null;
 let carried = null;
 function carry(q, back) { if (carried && back) Object.assign(carried.q, carried.was); if (carried && !q) showSide(); carried = q && { q, was: spotOf(q) }; $('sec').classList.toggle('armed', !!q || !!tool); paint(); }
 function hang(p) { if (p || anchor) draft = null; anchor = p && { l: now, p }; $('sec').classList.toggle('armed', !!p || !!tool); paint(); }
+let pressed = null;
 $('sec').onpointerdown = e => {
-  const p = under(e); if (!p || e.button || e.ctrlKey) return;
+  const p = under(e); pressed = null; if (!p || e.button || e.ctrlKey) return;
   if (carried) return carry(null);
   if (anchor) { const a = anchor; hang(null); if (a.l === now) { draft = { a: spotOf(a.p), b: spotOf(square(a.p, p)) }; paint(); } return; }
   const end = (!tool || tool === 'measure') && endAt(e); if (end) { grab = { ...end, x: e.clientX, y: e.clientY, was: end.end === 'point' ? spotOf(end.key) : { ...end.key[end.end] } }; $('sec').setPointerCapture(e.pointerId); return; }
   if (tool === 'zoom' || tool === 'measure') { from = p; $('sec').setPointerCapture(e.pointerId); return; }
   const q = !tool && itemAt(e); if (q) { grab = { ...q, p, x: e.clientX, y: e.clientY, was: q.key.a ? { m: 0, d: 0, ...q.key.by } : { m: frame.m(q.cx), d: frame.d(q.cy) } }; $('sec').setPointerCapture(e.pointerId); return; }
-  if (!tool && now.crop) { pan = { x: e.clientX, y: e.clientY, r: { ...now.crop } }; $('sec').setPointerCapture(e.pointerId); }
+  pressed = { x: e.clientX, y: e.clientY }; if (!tool && now.crop) { pan = { x: e.clientX, y: e.clientY, r: { ...now.crop } }; $('sec').setPointerCapture(e.pointerId); }
 };
 $('sec').onpointermove = e => {
   if (pan) { $('sec').style.cursor = 'grabbing'; $('tip').style.display = 'none'; showSpot(null); slide(pan.r, pan.x - e.clientX, pan.y - e.clientY); return; }
@@ -437,9 +458,11 @@ $('sec').onpointermove = e => {
   if (from && tool === 'measure') { draft = { a: from, b: square(from, p) }; paint(); return; }
   if (from) { const b = $('box').style; b.display = 'block'; b.left = `${Math.min(from.x, p.x)}px`; b.top = `${Math.min(from.y, p.y)}px`; b.width = `${Math.abs(p.x - from.x)}px`; b.height = `${Math.abs(p.y - from.y)}px`; return; }
   const end = (!tool || tool === 'measure') && endAt(e), on = end || (!tool && itemAt(e)); $('sec').style.cursor = end ? 'pointer' : on ? 'move' : !tool && now.crop ? 'grab' : ''; $('sec').title = end ? end.end === 'point' ? 'Drag to move the point' : 'Drag this end to adjust it' : on && on.key !== draft ? 'Drag to move it. Click to change or remove it.' : ''; if (on) { t.style.display = 'none'; return; }
-  t.textContent = `${p.m.toFixed(1)} m along, ${p.d.toFixed(2)} m deep`; t.style.left = `${Math.min(p.x + 14, $('sec').clientWidth - 170)}px`; t.style.top = `${Math.min(p.y + 14, $('sec').clientHeight - 26)}px`;
+  const by = !tool && itemAt(e, true)?.key; if (by) $('sec').style.cursor = 'pointer'; t.textContent = by?.name ? `${by.name} is typing this` : by ? `On ${by.line ? called(by.line) : 'the 3D'}, ${metres(by.far)} from this line` : `${p.m.toFixed(1)} m along, ${p.d.toFixed(2)} m deep${bedSays(...place(now, p.m).slice(0, 2), p.d, now)}`; t.style.left = `${Math.max(0, Math.min(p.x + 14, $('sec').clientWidth - t.offsetWidth - 4))}px`; t.style.top = `${Math.min(p.y + 14, $('sec').clientHeight - 26)}px`;
 };
 $('sec').onpointerup = e => {
+  // A click on a label from somewhere else opens its menu. Dragging there still moves the view.
+  const by = !tool && !grab && !e.button && pressed && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 4 && itemAt(e, true); pressed = null; if (by) { pan = null; return labelMenu(by.key.of, e, by.key); }
   if (pan) { pan = null; $('sec').style.cursor = now.crop ? 'grab' : ''; return; }
   if (grab) { const g = grab; grab = null; if (g.moved) { showSide(); paint(); } else if (g.key !== draft && !tool) openMenu(e, now, middle(g.key), g.key); return; }
   const p = under(e, true), a = from; from = null; $('box').style.display = 'none'; if (!a || !p) return;
@@ -458,27 +481,41 @@ $('sec').addEventListener('wheel', e => {
 $('sec').onclick = e => {
   const p = under(e); if (tool !== 'label' || !p || $('secbox').querySelector(':scope>input')) return;
   const i = document.createElement('input'), l = now; i.placeholder = 'Label, then Enter'; i.setAttribute('aria-label', 'Label text'); i.style.left = `${Math.min(p.x, $('sec').clientWidth - 180)}px`; i.style.top = `${p.y}px`; $('secbox').append(i); i.focus();
-  let done = false; const end = keep => { if (done) return; done = true; if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
+  let done = false; i.oninput = () => typed({ l, m: p.m, d: p.d, text: i.value }); const end = keep => { if (done) return; done = true; typed(null); if (keep && i.value.trim()) l.labels.push({ m: p.m, d: p.d, text: i.value.trim() }); i.remove(); marks(); paint(); };
   i.onkeydown = k => { if (k.key === 'Enter') end(true); if (k.key === 'Escape') end(false); }; i.onblur = () => end(true);
 };
 
+/** The label being typed here, { l, m, d, text }, and those others in the space are typing, which have a name too. They show as they are typed. */
+let typing = null, drafts = () => []; function typed(v) { typing = v; paint(); showNames(); }
+/** Whether a label is being changed, so that only the new words show. */
+const changing = (l, q) => [typing, ...drafts()].some(t => t && t.l === l && Math.abs(t.m - q.m) < 0.011 && Math.abs(t.d - q.d) < 0.011);
 // Right-click on a section: type a label straight away, or pick one of the others. On a label, change or remove it.
 let shut = null;
-press($('sec'), e => itemAt(e) || under(e), (k, e) => {
-  from = grab = pan = null; const q = itemAt(e), on = q?.key === draft ? null : q?.key, p = on ? middle(on) : under(e); if (p) openMenu(e, now, p, on);
+press($('sec'), e => itemAt(e) || itemAt(e, true) || under(e), (k, e) => {
+  from = grab = pan = null; const q = itemAt(e), by = !q && itemAt(e, true); if (by) return labelMenu(by.key.of, e, by.key);
+  const on = q?.key === draft ? null : q?.key, p = on ? middle(on) : under(e); if (p) openMenu(e, now, p, on);
 }, () => !tool && !anchor && !carried);
-const dropMark = (l, q) => { l.labels = l.labels.filter(k => k !== q); l.measures = l.measures.filter(k => k !== q); marks(); paint(); };
+const dropMark = (l, q) => { canUndo(l, q.a ? 'Measurement removed' : 'Label removed'); l.labels = l.labels.filter(k => k !== q); l.measures = l.measures.filter(k => k !== q); marks(); paint(); };
 /** The menu for a point on a line, or for the label or measurement there. */
-function openMenu(e, l, { m, d }, item) {
+/** `from` is a place in the 3D that the point came from, with its own heading and choices: { title, at, d, more }. A tape in the 3D is on no line. */
+function openMenu(e, l, { m, d }, item, from) {
   shut?.(true); hang(null); setTool(''); $('tip').style.display = 'none';
-  const p = { m, d }, menu = $('menu'), form = $('m-form'), text = $('m-text'), [east, north, lon, lat] = place(l, p.m), ruled = !!item?.a, here = view() === 'lines' && l === now;
+  let at = [0, 0, NaN, NaN]; const p = { m, d }, menu = $('menu'), form = $('m-form'), text = $('m-text'), ruled = !!item?.a, here = view() === 'lines' && l === now;
   const type = () => { form.hidden = false; $('m-add').hidden = true; text.focus(); text.select(); };
-  form.hidden = !item; $('m-add').hidden = !!item; $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item; $('m-point').hidden = !here || !item || ruled;
-  text.value = item?.text || ''; text.placeholder = ruled ? 'Name it' : 'Label'; $('m-place').hidden = ruled; $('m-deep').textContent = `${p.d.toFixed(2)} m deep, ${p.m.toFixed(1)} m along`; $('m-ll').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`; $('m-en').textContent = `${east.toFixed(1)}, ${north.toFixed(1)}`; menu.hidden = false;
+  form.hidden = !item; $('m-add').hidden = !!item || !l; $('m-who').hidden = !from; $('m-who').textContent = from?.title || ''; $('m-from').replaceChildren(...(from?.more || []).map(([t, go]) => Object.assign(document.createElement('button'), { type: 'button', textContent: t, onclick: () => { shut?.(true); go(); } }))); $('m-remove').hidden = !item; $('m-remove').textContent = ruled ? 'Remove measurement' : 'Remove label'; $('m-ok').textContent = item ? 'Save' : 'Add'; $('m-ruler').hidden = $('m-zoom').hidden = !here || !!item; $('m-point').hidden = !here || !item || ruled;
+  text.value = item?.text || ''; text.placeholder = ruled ? 'Name it' : 'Label'; $('m-place').hidden = ruled;
+  const where = () => {
+    at = from || !l ? inSpace(from?.at || mid3(shownTape(item))) : place(l, p.m); const [east, north, lon, lat] = at; $('m-deep').textContent = item && !l ? `${p.d.toFixed(2)} m deep` : !l ? `${(from?.d ?? p.d).toFixed(2)} m deep. No line within ${NEAR} m to put a label on.` : from && !item ? `${from.d.toFixed(2)} m deep${bedSays(east, north, from.d)}. A label goes on ${called(l)}, ${metres(from.far)} away.` : `${p.d.toFixed(2)} m deep${bedSays(east, north, p.d, l)}, ${p.m.toFixed(1)} m along`;
+    $('m-ll').textContent = `${lat.toFixed(6)}, ${lon.toFixed(6)}`; $('m-en').textContent = `${east.toFixed(1)}, ${north.toFixed(1)}`;
+  };
+  where(); // A place that moves, such as a fingertip, takes what is being typed along with it, until Enter.
+  if (from) from.move = (to, deep) => { const q = nearLine(...to); l = q?.l || null; from.at = to; from.d = p.d = deep; from.far = q?.far; p.m = q?.m ?? 0; $('m-add').hidden = !l || !form.hidden; where(); };
+  menu.hidden = false;
   menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`; menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`; if (item) type(); else menu.focus();
-  shut = keep => { shut = null; menu.hidden = true; const t = text.value.trim(); if (!keep || form.hidden) return; if (ruled) { if (t) item.text = t; else delete item.text; } else if (!t) return; else if (item) item.text = t; else l.labels.push({ ...p, text: t }); marks(); paint(); };
-  $('m-add').onclick = type; form.onsubmit = k => { k.preventDefault(); shut?.(true); };
-  $('m-remove').onclick = () => { shut?.(false); dropMark(l, item); };
+  const draft = () => !from && l && !ruled && typed({ l, m: p.m, d: p.d, text: text.value }); text.oninput = draft;
+  shut = keep => { shut = null; menu.hidden = true; if (typing) typed(null); const t = text.value.trim(); if (!keep || form.hidden) return; if (ruled) { if (t) item.text = t; else delete item.text; } else if (!t) return; else if (item) item.text = t; else if (l) l.labels.push({ ...p, text: t }); marks(); paint(); showNames(); };
+  $('m-add').onclick = type; form.onsubmit = k => { k.preventDefault(); if (item || l) shut?.(true); };
+  $('m-remove').onclick = () => { shut?.(false); l ? dropMark(l, item) : dropTape(item); };
   // Typing with the menu open starts a label.
   menu.onkeydown = k => { k.stopPropagation(); if (k.key === 'Escape') shut?.(false); if (form.hidden && k.key.length === 1 && k.key !== ' ' && !k.ctrlKey && !k.metaKey && !k.altKey) type(); };
   $('m-point').onclick = () => { shut?.(true); carry(item); };
@@ -486,10 +523,68 @@ function openMenu(e, l, { m, d }, item) {
   $('m-zoom').onclick = () => {
     shut?.(true); const r = range(), w = Math.max(0.5, (r.b - r.a) / 3), h = Math.max(0.2, (r.to - r.from) / 3), a = Math.max(0, Math.min(l.length - w, p.m - w / 2)), d = Math.max(r.from, Math.min(r.to - h, p.d - h / 2)); crop({ a, b: a + w, from: d, to: d + h });
   };
-  for (const [id, a, b] of [['m-copyll', lat.toFixed(7), lon.toFixed(7)], ['m-copyen', east.toFixed(2), north.toFixed(2)]]) $(id).onclick = attempt(async () => { shut?.(true); const t = `${a}, ${b}, ${p.d.toFixed(2)}`; await navigator.clipboard.writeText(t); say(`Copied ${t}`); setTimeout(() => { if ($('status').textContent === `Copied ${t}`) say(''); }, 3000); });
+  for (const [id, i, j, n] of [['m-copyll', 3, 2, 7], ['m-copyen', 0, 1, 2]]) $(id).onclick = attempt(async () => { const a = at[i].toFixed(n), b = at[j].toFixed(n); shut?.(true); const t = `${a}, ${b}, ${p.d.toFixed(2)}`; await navigator.clipboard.writeText(t); say(`Copied ${t}`); setTimeout(() => { if ($('status').textContent === `Copied ${t}`) say(''); }, 3000); });
 }
 const lineOf = q => lines.find(l => l.labels.includes(q) || l.measures.includes(q));
-const labelMenu = (q, e) => { const l = lineOf(q); if (l) openMenu(e, l, middle(q), q); };
+/** The menu of a label or measurement anywhere. `by` is how it shows on the line in view, when it belongs to another or to the 3D. */
+const labelMenu = (q, e, by) => {
+  const more = (l, at, d) => by && { title: `On ${l ? called(l) : 'the 3D'}, ${metres(by.far)} from this line`, at, d, more: [l ? ['Go to its line', () => toLabel(q)] : ['Show in 3D', () => go('site')]] };
+  if (tapes.includes(q)) { const [x, y, d] = mid3(shownTape(q)); return openMenu(e, null, { m: 0, d }, q, more(null, [x, y], d)); } const l = lineOf(q); if (l) { const p = middle(q); openMenu(e, l, p, q, more(l, place(l, p.m).slice(0, 2), p.d)); }
+};
+
+// ---- measurements across the 3D ----
+// A tape runs between two places in the site, each [east, north, depth], and belongs to no line. Its length is the true one, whatever the vertical stretch.
+/** How far below the bed a place is, m, by the bed of the 3D. NaN where there is none. */
+function belowBed(e, n, d) {
+  const i = sectioned() && volume.bed && volume.info; if (!i) return NaN; const x = Math.round((e - i.area[0]) / i.cell), y = Math.round((n - i.area[1]) / i.cell);
+  return x >= 0 && y >= 0 && x < i.nx && y < i.ny ? d - volume.bed[y * i.nx + x] : NaN;
+}
+/** The same in words, to follow a depth. Echoes go up and back down again, so the bed shows a second time at about twice its depth. */
+function bedSays(e, n, d, l) {
+  const v = belowBed(e, n, d); if (!Number.isFinite(v)) return ''; if (Math.abs(v) < 0.05) return ', at the bed';
+  return `, ${Math.abs(v).toFixed(2)} m ${v > 0 ? 'below' : 'above'} the bed${echoes(l) && Math.abs(d - 2 * (d - v) - l.lower) < 0.25 ? '. This may be a repeat echo of the bed' : ''}`;
+}
+const echoes = l => l && !l.cut && !l.corrected;
+/** What a line's depths are measured from. */
+const depthFrom = l => !l.cut ? l.corrected ? 'height datum' : 'transducer' : '';
+const exact = v => Math.round(v * 1e4) / 1e4, NEAR = 2, CLOSE = 1, mid3 = t => t.a.map((v, i) => (v + t.b[i]) / 2), tapeText = t => `${t.text ? `${t.text}, ` : ''}${metres(Math.hypot(...t.a.map((v, i) => v - t.b[i])))}`;
+const inSpace = ([e, n]) => { const [lon, lat] = fit && !(local && isCut()) ? fit.ll(e, n) : [NaN, NaN]; return [e, n, lon, lat]; };
+function tapesIn(a) { return (Array.isArray(a) ? a : []).filter(t => nums(t?.a, 3) && nums(t?.b, 3)).map(t => ({ a: t.a.map(exact), b: t.b.map(exact), ...(t.text && { text: String(t.text).trim().slice(0, 200) }) })); }
+let looseTapes = () => [], looseLabels = () => []; // ones still being made
+/** Tapes are kept in depths at the files' own sound speed, like labels in a workspace, so they move with the echoes when another is set. */
+const deeper = () => tuned.sound && lines[0]?.sound ? tuned.sound / lines[0].sound : 1, atDepth = (t, by) => by === 1 ? t : { ...t, a: [t.a[0], t.a[1], t.a[2] * by], b: [t.b[0], t.b[1], t.b[2] * by] };
+const shownTape = t => tapes.includes(t) ? atDepth(t, deeper()) : t;
+function showTapes() { site?.setTapes(tapes.map(shownTape)); showNames(); showSide(); paint(); }
+function dropTape(t) { const at = tapes.indexOf(t); tapes = tapes.filter(q => q !== t); offerUndo('Measurement removed', () => { tapes.splice(at, 0, t); showTapes(); }); showTapes(); }
+/** The spot on a line nearest to a place east and north, and how far off it is. Nothing if that is not under `within`. */
+function beside(l, e, n, within) {
+  let best = null; for (let i = 1; i < l.path.length; i++) { const [s, x, y] = l.path[i - 1], [t, u, v] = l.path[i], dx = u - x, dy = v - y, f = Math.max(0, Math.min(1, ((e - x) * dx + (n - y) * dy) / (dx * dx + dy * dy || 1))), far = Math.hypot(e - x - f * dx, n - y - f * dy); if (far < (best?.far ?? within)) best = { l, far, m: (s + f * (t - s)) * l.length / l.path.at(-1)[0] }; } return best;
+}
+/** Where a finger from a to b, each [east, north, depth], meets a line's section. At 0 that is at a and at 1 at b. Of several between lo and hi it is the one nearest to b. */
+function through(l, a, b, lo, hi) {
+  let best = null; const ux = b[0] - a[0], uy = b[1] - a[1]; for (let i = 1; i < l.path.length; i++) { const [s, x, y] = l.path[i - 1], [t, u, v] = l.path[i], dx = u - x, dy = v - y, c = ux * dy - uy * dx; if (Math.abs(c) < 1e-12) continue; const k = ((x - a[0]) * dy - (y - a[1]) * dx) / c, f = ((x - a[0]) * uy - (y - a[1]) * ux) / c; if (f >= 0 && f <= 1 && k >= lo && k <= hi && !(Math.abs(k - 1) >= Math.abs((best?.k ?? Infinity) - 1))) best = { l, k, m: (s + f * (t - s)) * l.length / l.path.at(-1)[0], d: a[2] + k * (b[2] - a[2]) }; } return best;
+}
+const shades = new WeakMap(); // how each label shows on each line it is close to, kept so it holds still on screen
+/** Labels and measurements from other lines and the 3D that lie within CLOSE of a line, set down where they are nearest to it. One that the line already has by the same name is left out. */
+function nearby(l) {
+  const mine = shades.get(l) || shades.set(l, new Map()).get(l), out = [], show = (of, line, far, v) => { let g = mine.get(of); if (!g) mine.set(of, g = { of }); delete g.text; out.push(Object.assign(g, { line, far }, v)); };
+  const both = (q, line, a, b, text) => { const u = beside(l, a[0], a[1], CLOSE), v = u && beside(l, b[0], b[1], CLOSE); if (v) show(q, line, Math.max(u.far, v.far), { a: { m: u.m, d: a[2] }, b: { m: v.m, d: b[2] }, text }); };
+  for (const o of lines) if (o !== l && o.on) {
+    for (const q of o.labels) { const [e, n] = place(o, q.m), at = beside(l, e, n, CLOSE); if (at && !l.labels.some(k => k.text === q.text && Math.abs(k.m - at.m) < CLOSE && Math.abs(k.d - q.d) < CLOSE)) show(q, o, at.far, { m: at.m, d: q.d, text: q.text }); }
+    for (const q of o.measures) both(q, o, [...place(o, q.a.m).slice(0, 2), q.a.d], [...place(o, q.b.m).slice(0, 2), q.b.d], measured(q));
+  }
+  for (const t of tapes) { const s = shownTape(t); both(t, null, s.a, s.b, tapeText(s)); } return out;
+}
+/** The nearest spot on a line to a place east and north, and how far off it is. Lines in the 3D come first. Nothing if none is within NEAR. */
+function nearLine(e, n) {
+  for (const from of [lines.filter(l => l.on), lines]) {
+    let best = null; for (const l of from) best = beside(l, e, n, best?.far ?? NEAR) || best;
+    if (best) return best;
+  }
+  return null;
+}
+/** The menu for a place in the 3D that someone is pointing at. What it gives back can move that place while the menu is open. */
+function spotMenu(e, { title, at, d }, more) { const q = nearLine(...at), from = { title, at, d, far: q?.far, more }; openMenu(e, q?.l || null, { m: q?.m ?? 0, d }, null, from); return from; }
 addEventListener('pointerdown', e => { if (shut && !$('menu').contains(e.target)) shut(true); }, true); addEventListener('resize', () => shut?.(true)); addEventListener('blur', () => shut?.(true));
 /** East, north, longitude and latitude, `m` metres along a line. */
 function place(l, m) {
@@ -507,6 +602,8 @@ const openSaver = makeSaver({
   map: () => map, maplibre: () => maplibregl, site: () => volume && site, has3D: () => !document.querySelector('[data-go=site]').disabled, view, go, latest, fence: () => putFence(), download, say, ruleText, spans: () => spans, labels: named, lineLabels: () => now?.labels || [], cropNow: () => now?.crop && { ...now.crop }, shift, zoomAt, section: forFigure, title: () => now ? `${siteName()}, ${called(now)}` : siteName(),
   hasPhoto: () => map?.getLayoutProperty('photo', 'visibility') !== 'none', hasSea: () => !!seaMap, photoIn3D: () => !$('g-credit').hidden,
   figures: () => figures, listed: () => showSide(), recipe, look, see, line: () => now && stem(now.name), lineName: () => now && { text: called(now), file: stem(now.name) }, lineIn3D: () => sectioned() && $('s-fence').checked, called: k => ({ section: capital(called(now)), map: 'Map', both: `Map and ${called(now)}`, site: '3D view' }[k]),
+  kept: `Added to Figures. Save the ${WORK} to keep it.`,
+  caption: (kind, on) => caption(facts(), { kind, ...on, slice: on.slice && map?.getLayer('slice') && val('slice') ? [val('slice'), val('slice') + Math.max(0.1, volume.info.dz)] : null, photo: kind === 'site' ? !$('g-credit').hidden : on.photo && map?.getLayoutProperty('photo', 'visibility') !== 'none', bed: kind === 'site' ? !!volume?.sea && $('s-sea').checked : on.bed && !!seaMap, centre: map && fit ? fit.en(map.getCenter().lng, map.getCenter().lat) : null, site: siteName(), line: now && !(kind === 'site' && !(sectioned() && $('s-fence').checked)) && { ...now, run: called(now), from: place(now, range().a), to: place(now, range().b) }, stretch: val('v-stretch'), version: stamp.replace('?v=', '') }),
   name: (kind, own) => own ? `${slug(siteName())}_${slug(own)}.png` : `${slug(siteName())}_${{ section: slug(now?.run || ''), map: 'map', both: `map_${slug(now?.run || '')}`, site: '3d' }[kind]}.png`,
 });
 
@@ -519,21 +616,21 @@ let sideWas = ''; const seen = new WeakMap(); let count = 0;
 const nth = o => { if (!seen.has(o)) seen.set(o, ++count); return seen.get(o); };
 for (const b of all('[data-side]')) b.onclick = () => { for (const q of all('[data-side]')) q.setAttribute('aria-pressed', q === b); $('list').hidden = b.dataset.side !== 'lines'; $('labels').hidden = b.dataset.side !== 'labels'; $('figures').hidden = b.dataset.side !== 'figures'; showSide(); };
 function showSide() {
-  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q, nth(q)]), figures.map(f => [f.name, f.kind, f.line, nth(f)])]); if (key === sideWas) return; sideWas = key;
+  const marked = lines.flatMap(l => [...l.labels, ...l.measures].map(q => ({ l, q }))), key = JSON.stringify([local, now?.id, marked.map(({ l, q }) => [l.id, l.run, q, nth(q)]), tapes, spans, figures.map(f => [f.name, f.kind, f.line, nth(f)])]); if (key === sideWas) return; sideWas = key;
   const row = (text, small, here, open, remove, menu) => {
     const li = document.createElement('li'), b = document.createElement('button'), s = document.createElement('span'), x = document.createElement('button'); s.textContent = small; b.append(text, s); b.onclick = open;
     x.className = 'x'; x.textContent = '×'; x.title = 'Remove'; x.setAttribute('aria-label', `Remove ${text}`); x.onclick = remove; if (menu) li.oncontextmenu = e => { e.preventDefault(); menu(e); }; li.append(b, x); if (here) { li.setAttribute('aria-current', true); li.title = 'On the line you have open'; } return li;
   };
   const runOf = f => { const l = lines.find(l => stem(l.name) === f.line); return l ? `, ${called(l)}` : ''; };
   const fill = (id, rows) => { const e = $(id); e.querySelector('ul').replaceChildren(...rows); e.querySelector('p').hidden = rows.length > 0; e.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' }); };
-  fill('labels', marked.map(({ l, q }) => row(q.text || 'Measurement', `${l.run}, ${q.a ? measured({ ...q, text: Math.abs(q.a.d - q.b.d) < 0.005 ? 'x' : '' }).replace('x, ', '') : `${q.d.toFixed(2)} m`}`, l === now, () => toLabel(q), () => dropMark(l, q), e => labelMenu(q, e))));
+  fill('labels', marked.map(({ l, q }) => row(q.text || 'Measurement', `${l.run}, ${q.a ? measured({ ...q, text: '' }) : `${q.d.toFixed(2)} m`}`, l === now, () => toLabel(q), () => dropMark(l, q), e => labelMenu(q, e))).concat(tapes.map(t => row(t.text || 'Measurement', `3D, ${tapeText({ ...shownTape(t), text: '' })}`, false, async () => { await go('site'); }, () => dropTape(t), e => labelMenu(t, e)))).concat(spans.map(r => row('Measurement', `Map, ${ruleText(r)}`, false, async () => { await go('lines'); map?.easeTo({ center: [(r[0][0] + r[1][0]) / 2, (r[0][1] + r[1][1]) / 2] }); }, () => dropSpan(r)))));
   fill('figures', figures.map(f => row(f.name, { section: 'Section', map: 'Map', both: 'Map and section', site: '3D view' }[f.kind] + runOf(f), !!now && f.line === stem(now.name), () => openSaver(f), () => { figures = figures.filter(k => k !== f); showSide(); })));
-  $('labels').querySelector('.row').hidden = !marked.length; $('labels-geo').disabled = local && isCut(); $('labels-geo').title = $('labels-geo').disabled ? 'These files are on a local grid, so the labels have no place on a map' : 'Points for QGIS and other mapping software';
+  $('labels').querySelector('.row').hidden = !marked.length && !tapes.length && !spans.length; $('labels-geo').disabled = local && isCut(); $('labels-geo').title = $('labels-geo').disabled ? 'These files are on a local grid, so the labels have no place on a map' : 'Points for QGIS and other mapping software';
 }
 
 // ---- workspace ----------------------------------------------------------
 // Everything done to a site, without the survey data itself.
-const KEPT = ['l-even', 'gain', 'palette', 'l-sea', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 's-labels', 'm-labels', 'g-opacity'];
+const KEPT = ['l-even', 'gain', 'palette', 'l-sea', 'l-near', 'hf', ...STEPS, 'b-area', 'b-cell', 'b-reach', 'v-level', 'v-c0', 'v-c1', 'v-d0', 'v-d1', 'v-top', 'v-bottom', 'v-speck', 'v-stretch', 'v-size', 'v-opacity', 'v-colour', 'v-palette', 'm-shape', 'm-palette', 'm-opacity', 'm-nudge', 's-points', 's-surface', 's-bed', 's-fence', 's-sea', 's-photo', 's-labels', 'm-labels', 'g-opacity'];
 /** Filters that older workspaces and figures do not mention, which were made without them. */
 const LATER = { 'f-water': '0', 'f-multi': '0', 'f-swell': '0', 'f-gain': '0' };
 const stem = n => n.replace(/\.\w+$/, ''), spotOf = p => ({ m: p.m, d: p.d });
@@ -553,9 +650,10 @@ function marksIn(q) {
   const ok = p => p && Number.isFinite(p.m) && Number.isFinite(p.d), words = t => String(t).trim().slice(0, 200);
   return { labels: (q.labels || []).filter(p => ok(p) && p.text).map(p => ({ ...spotOf(p), text: words(p.text), ...(ok(p.at) && { at: spotOf(p.at) }) })), measures: (q.measures || []).filter(p => ok(p?.a) && ok(p?.b)).map(p => ({ a: spotOf(p.a), b: spotOf(p.b), ...(p.text && { text: words(p.text) }), ...(ok(p.by) && { by: spotOf(p.by) }) })) };
 }
-/** A figure as text to go inside its PNG, with the labels and measurements it shows. A section takes nothing from other lines or the map. */
+/** A figure as text to go inside its PNG, with the labels and measurements it shows. A section takes only those lines whose labels show on it, and nothing from the map. */
 function recipe(f) {
-  const use = lines.filter(l => (l.labels.length || l.measures.length) && (l === now || (f.kind !== 'section' && l.on)));
+  const from = new Set(f.kind === 'section' && f.settings['l-near'] ? nearby(now).map(q => q.line) : []);
+  const use = lines.filter(l => (l.labels.length || l.measures.length) && (l === now || (f.kind !== 'section' ? l.on : from.has(l))));
   return JSON.stringify({ figure: f, site: siteName(), example, files: filesOpen(), lines: Object.fromEntries(use.map(l => [stem(l.name), marksOf(l)])), ...(f.kind !== 'section' && f.kind !== 'site' && { map: spans }) });
 }
 /** Puts a saved figure's line, settings and view back on screen. */
@@ -563,11 +661,11 @@ async function see(f, closer) {
   const mine = () => lines.find(l => stem(l.name) === f.line); if (!mine() && f.kind !== 'site') throw new Error(`This figure needs ${f.line}, which is not open`);
   { const t = importOf(f.import); if (Object.keys(START).some(k => t[k] !== tuned[k])) await importAgain(t); }
   if (f.off && !isCut()) { const off = new Set(f.off); if (lines.some(l => l.on === off.has(stem(l.name)))) { for (const l of lines) l.on = !off.has(stem(l.name)); crossMap = null; listLines(); paintTracks(); } }
-  const had = settings(); setAll(Object.fromEntries(Object.entries({ ...LATER, ...f.settings }).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
+  const had = settings(); setAll(Object.fromEntries(Object.entries({ ...LATER, 'l-near': false, ...f.settings }).filter(([k, v]) => had[k] !== v))); if ('v-level' in f.settings) { if (volume) chosen = true; else keepLevel = f.settings['v-level']; }
   if (f.depths) home = [...f.depths]; const l = mine(); if (l) { if (f.kind !== 'site') l.crop = f.crop && { ...f.crop }; pick(l); }
   $('m-sea').checked = f.sea; seaShown(); $('slice').value = f.slice; slice();
-  if (f.kind === 'site') { await go('site'); for (let t = 0; !$('busy').hidden && t < 1200; t++) await new Promise(r => setTimeout(r, 50)); if (site && f.eye) site.eye = f.eye; return; }
-  await go('lines'); await mapReady; const m = f.map; if (m) map.jumpTo({ center: m.at && fit ? fit.ll(...m.at) : m.ll || map.getCenter(), zoom: m.zoom - closer(), bearing: m.bearing, pitch: m.pitch });
+  if (f.kind === 'site') { await go('site'); for (let t = 0; !$('busy').hidden && t < 1200; t++) await new Promise(r => setTimeout(r, 50)); if (site && f.eye) site.eye = f.eye; desk?.moved?.(); return; }
+  await go('lines'); await mapReady; const m = f.map; if (m) map.jumpTo({ center: m.at && fit ? fit.ll(...m.at) : m.ll || map.getCenter(), zoom: m.zoom - closer(), bearing: m.bearing, pitch: m.pitch }); desk?.moved?.();
 }
 const nums = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite) ? v : null;
 /** Where things were dragged to in a figure. */
@@ -589,12 +687,12 @@ function readFigure(q) {
   };
 }
 function workspace() {
-  return { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, figures, files: filesOpen(),
+  return { workspace: 1, site: siteName(), example, import: tuned, depths: home, current: stem(now.name), settings: settings(), map: spans, ...(tapes.length && { tapes: tapesIn(tapes) }), figures, files: filesOpen(),
     ...(isCut() && { zone: $('zone').value, drawn: lines.filter(l => l.drawn).map(l => ({ name: l.name, path: l.cut.path })) }),
     lines: { ...owed?.lines, ...Object.fromEntries(lines.map(l => [stem(l.name), { on: l.on, crop: l.crop, ...(!l.cut && { lower: l.lower, sound: tuned.sound }), ...marksOf(l) }])) } };
 }
 $('savework').onclick = () => {
-  if (!now) return; if (desk) return desk.save(); const w = workspace();
+  if (!now) return; if (desk?.save) return desk.save(); const w = workspace();
   download(URL.createObjectURL(new Blob([JSON.stringify(w, null, 1)], { type: 'application/json' })), `${slug(siteName())}_workspace.json`); kept = work(); const t = tally(Object.values(w.lines), figures.length); say(`Workspace saved${t && ` with ${t}`}`);
 };
 // ---- labels and figures dropped back in ----
@@ -624,7 +722,7 @@ function placeLabels(rows) {
     const text = String(r.label ?? '').trim().slice(0, 200), d = num(r.depth_m), end = { m: num(r.to_along_m), d: num(r.to_depth_m) }, ruled = Number.isFinite(end.m) && Number.isFinite(end.d), name = String(r.line ?? '').trim(); let l = lines.find(l => stem(l.name) === stem(name) || l.name === name), m = num(r.along_m);
     if (!l || !(m >= 0 && m <= l.length)) {
       let [e, k] = [num(r.east_m), num(r.north_m)]; const lo = num(r.longitude), la = num(r.latitude); if (!(Number.isFinite(e) && Number.isFinite(k)) && fit && Number.isFinite(lo) && Number.isFinite(la)) [e, k] = fit.en(lo, la);
-      let best = 2; const from = l ? [l] : name && !isCut() ? [] : lines; l = null;
+      let best = NEAR; const from = l ? [l] : name && !isCut() ? [] : lines; l = null;
       for (const q of from) for (let i = 1; i < q.path.length; i++) { const [s, x, y] = q.path[i - 1], [t, u, v] = q.path[i], dx = u - x, dy = v - y, f = Math.max(0, Math.min(1, ((e - x) * dx + (k - y) * dy) / (dx * dx + dy * dy || 1))), far = Math.hypot(e - x - f * dx, k - y - f * dy); if (far < best) { best = far; l = q; m = (s + f * (t - s)) * q.length / q.path.at(-1)[0]; } }
     }
     if (!l || !(text || ruled) || !Number.isFinite(d)) { n.lost++; continue; } const k = ruled ? addMarks(l, [], [{ a: { m, d }, b: end, ...(text && { text }) }]) : addMarks(l, [{ m, d, text }]); for (const q in k) n[q] += k[q];
@@ -648,16 +746,21 @@ async function settle() {
 /** Every label and kept measurement, with its line and where it is. A measurement runs on to the `to` columns. A local grid has no longitude and latitude. */
 function labelRows() {
   const to = (v, n) => +v.toFixed(n);
-  const one = (l, text, q, b) => { const [e, n, lon, lat] = place(l, q.m); return { label: text, line: stem(l.name), depth_m: to(q.d, 2), along_m: to(q.m, 2), to_depth_m: b ? to(b.d, 2) : '', to_along_m: b ? to(b.m, 2) : '', east_m: to(e, 2), north_m: to(n, 2), ...(!(local && isCut()) && { longitude: to(lon, 8), latitude: to(lat, 8) }) }; };
-  return lines.flatMap(l => [...l.labels.map(q => one(l, q.text, q)), ...l.measures.map(q => one(l, q.text || '', q.a, q.b))]);
+  const on = ([e, n, lon, lat], to_ = '') => ({ [`${to_}east_m`]: to(e, 2), [`${to_}north_m`]: to(n, 2), ...(!(local && isCut()) && { [`${to_}longitude`]: to(lon, 7), [`${to_}latitude`]: to(lat, 7) }) }), none = Object.fromEntries(Object.keys(on([0, 0, 0, 0], 'to_')).map(k => [k, '']));
+  const bed = (at, d) => { const v = belowBed(at[0], at[1], d); return Number.isFinite(v) ? to(v, 2) : ''; }, zone = zoneNow();
+  const row = (label, l, a, b, [u, v]) => ({ label, line: l ? stem(l.name) : '', depth_m: to(a.d, 2), below_bed_m: bed(u, a.d), depth_from: l ? depthFrom(l) : lines[0] ? depthFrom(lines[0]) : '', utm_zone: zone, along_m: l ? to(a.m, 2) : '', ...on(u), to_depth_m: b ? to(b.d, 2) : '', to_below_bed_m: b ? bed(v, b.d) : '', to_along_m: b && l ? to(b.m, 2) : '', ...(b ? on(v, 'to_') : none), length_m: b ? to(Math.hypot(v[0] - u[0], v[1] - u[1], b.d - a.d), 2) : '' });
+  const marked = lines.flatMap(l => [...l.labels.map(q => row(q.text, l, q, null, [place(l, q.m)])), ...l.measures.map(q => row(q.text || '', l, q.a, q.b, [place(l, q.a.m), place(l, q.b.m)]))]);
+  return marked.concat(tapes.map(shownTape).map(({ a, b, text }) => row(text || '', null, { d: a[2] }, { d: b[2] }, [inSpace(a), inSpace(b)])), spans.map(([a, b]) => ({ ...row('', null, { d: 0 }, { d: 0 }, [a, b].map(q => [...fit.en(...q), ...q])), depth_m: '', below_bed_m: '', depth_from: '', to_depth_m: '', to_below_bed_m: '' })));
 }
-function saveLabels(text, type, end, n) { download(URL.createObjectURL(new Blob([text], { type })), `${slug(siteName())}_labels.${end}`); say(`${n} label${n > 1 ? 's' : ''} exported`); }
+/** Depths below the bed need the 3D, which gives the bed. It is built first if it has not been yet. */
+const bedFirst = async () => { if (!sectioned() && lines.some(l => l.on) && (lines.some(l => l.labels.length || l.measures.length) || tapes.length)) { say('Finding the bed'); await ensureVolume(); } };
+function saveLabels(text, type, end, n) { download(URL.createObjectURL(new Blob([text], { type })), `${slug(siteName())}_labels.${end}`); say(`${n} labels and measurements exported`); }
 // The mark at the start tells Excel the text is UTF-8.
-$('labels-csv').onclick = () => { const r = labelRows(), cell = v => /[",\r\n]/.test(v) ? `"${String(v).replaceAll('"', '""')}"` : v; saveLabels(`\ufeff${[Object.keys(r[0]), ...r.map(Object.values)].map(q => q.map(cell).join(',')).join('\r\n')}\r\n`, 'text/csv', 'csv', r.length); };
+$('labels-csv').onclick = async () => { await bedFirst(); const r = labelRows(), cell = v => /[",\r\n]/.test(v) ? `"${String(v).replaceAll('"', '""')}"` : v; saveLabels(`\ufeff${[Object.keys(r[0]), ...r.map(Object.values)].map(q => q.map(cell).join(',')).join('\r\n')}\r\n`, 'text/csv', 'csv', r.length); };
 // Depth goes with the text, as GeoJSON takes a third coordinate to be a height above sea level.
 $('labels-geo').onclick = () => {
-  const r = labelRows(), shape = (q, lon, lat) => { if (q.to_along_m === '') return { type: 'Point', coordinates: [lon, lat] }; const [, , u, v] = place(lines.find(l => stem(l.name) === q.line), q.to_along_m); return { type: 'LineString', coordinates: [[lon, lat], [u, v]] }; };
-  saveLabels(JSON.stringify(FC(r.map(({ longitude, latitude, ...q }) => ({ type: 'Feature', properties: Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '')), geometry: shape(q, longitude, latitude) }))), null, 1), 'application/geo+json', 'geojson', r.length);
+  const r = labelRows(), shape = (lon, lat, x, y) => x === '' ? { type: 'Point', coordinates: [lon, lat] } : { type: 'LineString', coordinates: [[lon, lat], [x, y]] };
+  saveLabels(JSON.stringify(FC(r.map(({ longitude, latitude, to_longitude, to_latitude, ...q }) => ({ type: 'Feature', properties: Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '')), geometry: shape(longitude, latitude, to_longitude, to_latitude) }))), null, 1), 'application/geo+json', 'geojson', r.length);
 };
 function readWorkspace(t) { let w = null; try { w = JSON.parse(t); } catch { /* reported below */ } if (w?.workspace !== 1 || !w.lines || typeof w.lines !== 'object') throw new Error('That is not a workspace saved from this viewer'); saved = w; }
 function setAll(o) { for (const k of KEPT) if (k in o) { const e = $(k); if (e.type === 'checkbox') e.checked = !!o[k]; else e.value = o[k]; e.dispatchEvent(new Event('input', { bubbles: true })); } }
@@ -680,7 +783,8 @@ async function applyWorkspace() {
   // Workspaces from before these filters existed keep the look they were saved with. Sharpening was once two filters.
   setAll({ ...(w.settings && !('f-cut' in w.settings) && { 'f-median': 1, 'f-rise': false, 'f-cut': 0 }), ...(w.settings && LATER), ...w.settings, ...(w.settings && 'f-post' in w.settings && { 'f-rise': !!(w.settings['f-post'] || w.settings['f-rise']) }) }); if (!$('b-area').value) $('b-area').value = stock ? 'site' : 'all';
   if (!volume) keepLevel = w.settings?.['v-level'] ?? null; if (Array.isArray(w.figures)) figures = w.figures.map(readFigure).filter(Boolean);
-  spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) { paintRules(); setMeasuring(spans.length > 0); }
+  tapes = tapesIn(w.tapes); showTapes();
+  spans = (w.map || []).filter(r => r.length === 2 && ok(...r.flat())); if (map?.getSource('rule')) paintRules();
   crossMap = null; listLines(); paintTracks(); pick(lines.find(l => stem(l.name) === w.current) || now); if (view() === 'site') ensureVolume();
   if (await desk?.opened() !== false) kept = work(); const t = tally(lines, figures.length); say(`${capital(WORK)} opened${t && ` with ${t}`}`);
 }
@@ -695,8 +799,9 @@ function dress(l, q, w) {
 // ---- what a workspace still needs ----
 // A workspace holds no survey data, so it says which files to add. Labels on lines that are not open yet are kept until they are.
 let owed = null, seaName = '', seaFile = null, kept = '', putOff = 0;
-const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text]), l.measures.map(q => [q.a.m, q.b.m, q.text])]), figures]);
-const unsaved = () => (figures.length > 0 || lines.some(l => l.labels.length || l.measures.length)) && work() !== kept;
+const work = () => JSON.stringify([lines.filter(l => l.labels.length || l.measures.length).map(l => [l.name, l.labels.map(q => [q.m, q.text]), l.measures.map(q => [q.a.m, q.b.m, q.text])]), figures, tapes.map(t => [t.a, t.b, t.text]), spans]);
+if (!window.__TAURI__) addEventListener('beforeunload', e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+const unsaved = () => (figures.length > 0 || tapes.length > 0 || spans.length > 0 || lines.some(l => l.labels.length || l.measures.length)) && work() !== kept;
 const plural = (n, t) => `${n} ${t}${n === 1 ? '' : 's'}`, inWords = a => a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a.at(-1)}` : a[0] || '';
 /** What some lines and figures hold, such as "3 labels and 1 figure". */
 function tally(of, figs) { const m = of.map(q => marksIn(q || {})), sum = k => m.reduce((a, q) => a + q[k].length, 0); return inWords([[sum('labels'), 'label'], [sum('measures'), 'measurement'], [figs, 'figure']].filter(q => q[0]).map(q => plural(...q))); }
@@ -798,18 +903,19 @@ async function drawMap() {
   map.on('click', 'hit', e => { const l = lines.find(q => q.id === e.features[0].properties.id); if (l && !measuring && !drawing) pick(l); });
   map.on('mouseenter', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = 'pointer'; }); map.on('mouseleave', 'hit', () => { if (!measuring && !drawing) map.getCanvas().style.cursor = ''; });
   map.addLayer({ id: 'rule3', type: 'circle', source: 'rule', paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#17202a', 'circle-stroke-width': 2 } });
-  let a0 = null, held = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); held = endOn(e); if (!held) a0 = at(e); } }, over = e => { if (held) { held.r[held.i] = at(e); paintRules(); return; } if (measuring && !a0) map.getCanvas().style.cursor = endOn(e) ? 'pointer' : 'crosshair'; if (a0) paintRules([a0, at(e)]); }, up = e => { if (held) { held = null; return; } if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); };
+  let a0 = null, held = null; const at = e => [e.lngLat.lng, e.lngLat.lat], down = e => { if ((measuring || drawing) && !(e.points?.length > 1)) { e.preventDefault(); held = endOn(e); if (!held) a0 = at(e); } }, over = e => { if (held) { held.r[held.i] = at(e); paintRules(); return; } if (measuring && !a0) map.getCanvas().style.cursor = endOn(e) ? 'pointer' : 'crosshair'; if (a0) paintRules([a0, at(e)]); }, up = e => { if (held) { held = null; showSide(); return; } if (!a0) return; const r = [a0, at(e)]; a0 = null; if (drawing) { paintRules(); addCut(r); return; } if (distance(r) > 0.05) spans.push(r); paintRules(); showSide(); };
   map.on('mousedown', down); map.on('mousemove', over); map.on('mouseup', up); map.on('touchstart', down); map.on('touchmove', over); map.on('touchend', up);
-  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => $('m-labels').checked ? named().map(q => ({ ...q, ...map.project(q.at.slice(2)) })) : [], k => !measuring && !drawing && toLabel(k), labelMenu, () => tags.filter(t => t.getElement().isConnected).map(t => { const p = map.project(t.getLngLat()), e = t.getElement(); return [p.x - e.offsetWidth / 2 - 2, p.y - 8 - e.offsetHeight, e.offsetWidth + 4, e.offsetHeight + 4]; }));
+  mapNames = makeLabels($('map'), $('map').querySelector('.maplibregl-control-container'), () => [...($('m-labels').checked ? named() : []), ...looseLabels().map(q => ({ ...q, at: q.at.length > 2 ? q.at : inSpace(q.at) }))].filter(q => Number.isFinite(q.at[3])).map(q => ({ ...q, ...map.project(q.at.slice(2)) })), k => !measuring && !drawing && toLabel(k), labelMenu, () => tags.filter(t => t.getElement().isConnected).map(t => { const p = map.project(t.getLngLat()), e = t.getElement(); return [p.x - e.offsetWidth / 2 - 2, p.y - 8 - e.offsetHeight, e.offsetWidth + 4, e.offsetHeight + 4]; }));
   map.on('render', mapNames); ready(); photo(); paintTracks(); paintNow(); showNames();
 }
 // Labels from the sections, on the map and in the 3D. Lines left out of the 3D keep theirs to themselves, unless one is open.
 let mapNames = null, siteNames = null;
-function named() { return (now ? [now, ...lines.filter(l => l !== now && l.on)] : []).flatMap(l => l.labels.map(q => ({ key: q, text: q.text, at: place(l, q.m), d: q.d }))); }
-const showNames = frameOnce(() => { const any = named().length > 0; showSide(); $('namebox').hidden = !any; $('s-namebox').hidden = !any || !sectioned(); mapNames?.(); site?.draw(); });
+function named() { return (now ? [now, ...lines.filter(l => l !== now && l.on)] : []).flatMap(l => l.labels.filter(q => !changing(l, q)).map(q => ({ key: q, text: q.text, at: place(l, q.m), d: q.d }))); }
+const showNames = frameOnce(() => { const any = named().length > 0; showSide(); $('namebox').hidden = !any; $('s-namebox').hidden = !any || !sectioned(); mapNames?.(); site?.stir(); });
 $('m-labels').addEventListener('input', () => mapNames?.()); $('s-labels').addEventListener('input', () => siteNames?.());
 /** Opens the line a label is on, with the label in sight. */
 function toLabel(q) {
+  if (!lineOf(q)) return false;
   const l = lineOf(q); if (!l) return false; pick(l); const c = l.crop, p = middle(q); if (c && (p.m < c.a || p.m > c.b || p.d < c.from || p.d > c.to)) crop(null);
   if (view() === 'site' && !$('s-fence').checked) { $('s-fence').checked = true; showFence(); cutSoon(); } return true;
 }
@@ -827,7 +933,8 @@ function paintRules(extra) {
   while (tags.length > r.length) tags.pop().remove();
   r.forEach((q, i) => { const mid = [(q[0][0] + q[1][0]) / 2, (q[0][1] + q[1][1]) / 2]; if (!tags[i]) { const e = document.createElement('div'); e.className = 'length'; tags[i] = new maplibregl.Marker({ element: e, anchor: 'bottom', offset: [0, -6] }).setLngLat(mid).addTo(map); } tags[i].setLngLat(mid).getElement().textContent = ruleText(q); }); mapNames?.();
 }
-function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; if (!measuring) { spans = []; paintRules(); } }
+function setMeasuring(on) { if (on) setDrawing(false); measuring = on; $('m-measure').setAttribute('aria-pressed', measuring); map.getCanvas().style.cursor = measuring ? 'crosshair' : ''; }
+function dropSpan(r) { const at = spans.indexOf(r); spans = spans.filter(q => q !== r); offerUndo('Measurement removed', () => { spans.splice(at, 0, r); paintRules(); showSide(); }); paintRules(); showSide(); }
 $('m-measure').onclick = () => { if (map) setMeasuring(!measuring); };
 /** Lays a picture over an area given as east and north corners. */
 function overlay(id, picture, e, before) {
@@ -851,7 +958,7 @@ const mid = v => { v = v.filter(Number.isFinite).sort((a, b) => a - b); return v
 const heightAt = (s, e, n) => { const x = Math.round((e - s.area[0]) / s.cell), y = Math.round((n - s.area[1]) / s.cell); return x < 0 || y < 0 || x >= s.nx || y >= s.ny ? NaN : s.z[y * s.nx + x]; };
 async function gridSea() {
   seaMap = sea && lines.length ? await ask('seagrid', { area: area('all') }) : null; for (const l of lines) l.under = null;
-  for (const id of ['seabox', 'sealine']) $(id).hidden = !seaMap; $('addsea').hidden = !!seaMap;
+  for (const id of ['seabox', 'sealine']) $(id).hidden = !seaMap; 
   if (seaMap && fit && map?.getLayer('tracks')) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, $('m-palette').value), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); }
   seaShown(); paint();
 }
@@ -869,11 +976,15 @@ function profile(l) {
   return l.under.p = Number.isFinite(gap) ? out.map(q => [q[0], q[1] + gap]) : null;
 }
 $('m-palette').oninput = attempt(async () => { const p = $('m-palette').value; if (volume?.sea) site.seaPaint(p, relief(volume.sea, p)); if (seaMap) { const { area: a, nx, ny, cell } = seaMap; overlay('sea', relief(seaMap, p), [a[0] - cell / 2, a[1] - cell / 2, a[0] + (nx - 0.5) * cell, a[1] + (ny - 0.5) * cell], 'tracks'); } cutSoon(); });
+const readSea = async file => { const { positive } = await ask('seabed', { file }); sea = true; seaWay = positive ? { depths: true, sure: false } : null; };
 async function seaIn3D() {
-  const s = sea ? await ask('seagrid', { area: volume.info.area }) : null, box = $('s-seabox'), i = volume.info; volume.seaNote = ''; volume.sea = null; box.hidden = true; $('addsea3').hidden = false; site.setSea(null); if (!s) return;
-  const gap = []; for (let y = 0; y < i.ny; y += 3) for (let x = 0; x < i.nx; x += 3) gap.push(-volume.bed[y * i.nx + x] - heightAt(s, i.area[0] + x * i.cell, i.area[1] + y * i.cell));
-  lift = mid(gap); if (!Number.isFinite(lift)) return; box.hidden = false; $('addsea3').hidden = true; volume.sea = s; volume.seaRange = heights(s); site.setSea(s, lift, volume.seaRange); site.seaPaint($('m-palette').value, relief(s, $('m-palette').value));
-  volume.seaNote = `Multibeam moved ${lift < 0 ? 'down' : 'up'} ${Math.abs(lift).toFixed(2)} m to sit on this riverbed. The two then differ by ${Math.round(mid(gap.map(g => Math.abs(g - lift))) * 100)} cm (median).`; about();
+  let s = sea ? await ask('seagrid', { area: volume.info.area }) : null, box = $('s-seabox'), i = volume.info; volume.seaNote = ''; volume.sea = null; box.hidden = true; site.setSea(null); if (!s) return;
+  const gaps = way => { const o = []; for (let y = 0; y < i.ny; y += 3) for (let x = 0; x < i.nx; x += 3) o.push(-volume.bed[y * i.nx + x] - way * heightAt(s, i.area[0] + x * i.cell, i.area[1] + y * i.cell)); return o; }, loose = o => { const m = mid(o); return mid(o.map(g => Math.abs(g - m))); };
+  let gap = gaps(1);
+  // Positive numbers can be depths or heights. The way up that follows this bed more closely is used.
+  if (seaWay) { const as = loose(gap), other = loose(gaps(-1)); if (other < as * 0.7) { await ask('seaturn'); seaWay.depths = !seaWay.depths; await gridSea(); s = await ask('seagrid', { area: i.area }); gap = gaps(1); } seaWay.sure = Math.min(as, other) < Math.max(as, other) * 0.7; }
+  lift = mid(gap); if (!Number.isFinite(lift)) return; box.hidden = false; volume.sea = s; volume.seaRange = heights(s); site.setSea(s, lift, volume.seaRange); site.seaPaint($('m-palette').value, relief(s, $('m-palette').value));
+  volume.seaNote = `Multibeam moved ${lift < 0 ? 'down' : 'up'} ${Math.abs(lift).toFixed(2)} m to sit on this riverbed. The two then differ by ${Math.round(mid(gap.map(g => Math.abs(g - lift))) * 100)} cm (median).${seaWay ? ` Its numbers are positive, and read as ${seaWay.depths ? 'depths' : 'heights'}${seaWay.sure ? ', which fits this bed best' : '. This bed is too even to check that'}.` : ''}`; about();
 }
 
 // ---- volume -------------------------------------------------------------
@@ -924,9 +1035,11 @@ async function grid(on, spec) {
     const strips = edges.slice(1).map((b, i) => ({ w: pool[i], a: edges[i], b, i })), shares = await all(w => w.ask('share', { edges }));
     const each = await all(({ w, a, b, i }) => { const mine = shares.map(q => q[i]); return w.ask('take', { spec, shares: mine, a, b }, mine); }, strips), ranges = await new Blob(each).arrayBuffer(); if (old()) return null;
     const parts = await all(({ w, a, b }) => w.ask('fill', { ranges, a, b }), strips); if (old()) return null;
-    return await ask('join', { spec, parts, ranges, filters: f, hf }, parts.map(p => p.part));
+    return await ask('join', { spec, parts, ranges, filters: f, hf, note: placed(on) }, parts.map(p => p.part));
   } finally { building = false; setTimeout(pump); }
 }
+/** How the lines were placed, for the note a volume keeps when it is saved. */
+const placed = on => [matched?.[0] >= 0 && 'lines matched in depth', `${[...new Set(on.map(l => tuned.sound || l.sound))].join(' and ')} m/s`, (tuned.ahead || tuned.right) && !on.some(l => l.corrected) && `transducer ${tuned.ahead} m ahead of and ${tuned.right} m to starboard of the GPS antenna`, `depths below the ${on.some(l => l.corrected) ? 'height datum' : 'transducer'}`].filter(Boolean).map(t => `, ${t}`).join('');
 let later = 0;
 /** Builds the 3D again a moment after the last change. On Lines too, as it sets the scale for Hide weak. */
 const soon = () => { clearTimeout(later); later = setTimeout(ensureVolume, 120); };
@@ -941,14 +1054,16 @@ const ensureVolume = latest(async () => {
   if (!home) { busy('Reading the lines'); for (let t = 0; !home && t < 300; t++) await new Promise(r => setTimeout(r, 100)); if (!home) return busy(); }
   await inTurn(async () => {
   const { a, spec, key } = volumePlan(on); if (opened !== was) return; if (volume?.key === key) return busy();
-  const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5); if (!volume) busy(made ? 'Loading 3D' : 'Building 3D');
+  const made = stock && key === stock.key && a.every((v, i) => Math.abs(v - stock.area[i]) < 0.5); if (!volume) busy(made || desk?.made ? 'Loading 3D' : 'Building 3D');
   try {
     // An example brings its 3D ready made, for its own lines at the usual settings.
     if (made) await setVolume(await ask('load', { file: stock.file }), siteName(), 'lines', key);
     else {
-      const info = await grid(on, spec); if (!info) return; info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key);
+      // In a shared space, one person's computer builds it and the others fetch that.
+      const same = desk?.sameKey?.(on.map(l => l.name), [spec, filterKey(), tuned.ahead, tuned.right, tuned.level]), file = same && await desk.made(same); let info = file && await ask('load', { file }).catch(() => null); const fetched = !!info;
+      if (!info) { if (!volume) busy('Building 3D'); info = await grid(on, spec); } if (!info) return; info.asked = val('b-cell'); await setVolume(info, siteName(), 'lines', key); if (same && !fetched) desk.keepMade(same, () => ask('save'));
     }
-    say(widened());
+    { const w = widened(); say(w || unread, !w && unread); unread = ''; }
   } finally { busy(); }
   });
 });
@@ -960,14 +1075,14 @@ const openVolume = attempt(async (files, name) => {
   if (alone) { figures = []; owed = null; show('lines'); $('site').value = name; $('secbox').classList.add('waiting'); say(`Opening ${name}`); } else { show('site'); busy('Opening'); }
   try {
     await inTurn(async () => { volumeFiles = files; await tune(alone ? saved?.import : { ...tuned, unit: 0, cell: 0 }); await setVolume(await (isSaved() ? ask('load', { file: files[0] }) : readAscii()), name, 'file'); });
-    document.querySelector('[data-go=site]').disabled = false; if (!alone) return say(widened());
+    desk?.added?.(isSaved() ? 'volume' : 'grid', files); document.querySelector('[data-go=site]').disabled = false; if (!alone) return say(widened());
     if (!lines.length) { show('site'); return say(widened()); }
-    openLines(lines[0].middle); if (!isSaved()) offerHow(); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); await settle();
+    openLines(lines[0].middle); if (!isSaved()) offerHow(); await drawMap(); await gridSea(); if (!val('slice')) $('slice').value = 0.3; slice(); say(''); await settle(); if (volume.info.unsure) say(widened());
   } catch (e) { show(was); $('site').value = title; throw e; } finally { busy(); $('secbox').classList.toggle('waiting', !!now && !now.image); }
 });
 const isSaved = () => /\.sbpv$/i.test(volumeFiles[0]?.name), readAscii = () => ask('ascii', { files: volumeFiles, unit: tuned.unit, cell: tuned.cell, pick: tuned.pick / 100 });
 async function setVolume(info, name, source, key, again) {
-  await siteCode(); if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => sectioned() ? named() : [], labelled: () => $('s-labels').checked, drawn: () => siteNames?.() }); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-labels').checked ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu, () => { const e = $('legend'); return [[e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]]; }); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
+  await siteCode(); if (!site) { site = makeSite($('gl'), $('site3d'), { names: () => [...(sectioned() ? named() : []), ...[...tapes, ...looseTapes()].map(t => { const s = shownTape(t), [e, n, d] = mid3(s); return { key: t, text: tapeText(s), at: [e, n], d }; }), ...looseLabels()], labelled: () => $('s-labels').checked, drawn: () => siteNames?.() }); site.loose = () => looseTapes(); site.setTapes(tapes.map(shownTape)); siteNames = makeLabels($('site3d'), $('busy'), () => $('s-labels').checked ? site.spots($('gl').clientWidth, $('gl').clientHeight) : [], toLabel, labelMenu, () => { const e = $('legend'); return [[e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight]]; }); } const fresh = !volume || volume.name !== name; volume = { info, source, name, key, step: again && volume.step }; const own = source === 'lines';
   volume.bed = new Float32Array(await ask('bed')); if (!own && (!lines.length || isCut())) { if (again) for (const l of lines) Object.assign(l, { dz: info.dz, samples: Math.ceil(info.to / info.dz), pings: Math.max(50, Math.ceil(l.length / info.cell * 2)) }); else cutUp(); } site.setHome(key && key === stock?.key ? stock.view : null); site.setVolume(info, volume.bed);
   $('s-fencebox').hidden = $('linekeys').hidden = !sectioned(); if (!own) $('s-fence').checked = false;
   weak = 256; hist = new Uint32Array(await ask('histogram', { top: DEEP[0], bottom: DEEP[1] })); refined = ''; full = false;
@@ -1006,16 +1121,16 @@ const reach = level => reaching = reaching.catch(() => {}).then(async () => {
   while (weak > level && !full && v === volume && all === hist) {
     let to = weak, n = 0; while (to > level && (!n || n + all[to - 1] <= BATCH)) n += all[--to];
     let room; try { room = site.addPoints(await ask('base', { from: to, to: weak, first: weak === 256 ? 1 : 0 })); } catch { room = false; }
-    if (!room) { full = true; return say(`This computer ran out of memory at ${millions(count(weak, 256))} of ${millions(goal)} million points. Raise Hide weak, or use fewer lines or larger voxels.`, true); }
+    if (!room) { full = true; return say(`This computer ran out of memory at ${millions(count(weak, 256))} of ${millions(goal)} million points. Raise Hide weak, or use fewer lines or larger boxes.`, true); }
     weak = to; if (big) say(weak > level ? `Drawing ${millions(count(weak, 256))} of ${millions(goal)} million points` : '');
   }
 });
 /** A warning when the voxels had to be larger than asked for. */
-function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} voxels, so these are ${size(i.cell)}.` : ''; }
+function widened() { const i = volume?.info, size = v => v < 1 ? `${Math.round(v * 100)} cm` : `${+v.toFixed(1)} m`; return i?.asked && i.cell > i.asked * 1.01 ? `Too big for ${size(i.asked)} boxes, so these are ${size(i.cell)}.` : i?.unsure ? `Depths read as decimetres, ${+i.from.toFixed(1)} to ${+i.to.toFixed(1)} m. If they are in metres, change Units in Processing.` : ''; }
 function about() {
   const i = volume.info, own = i.pings > 0, wide = widened();
   $('coarse').hidden = !wide; $('coarse').textContent = wide && own ? `${wide} For finer ones, untick some lines, or zoom the map in and set Area to Map view.` : wide;
-  $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm voxels.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
+  $('volinfo').textContent = [`${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m, ${Math.round(i.cell * 100)} cm boxes.`, own ? `${i.pings.toLocaleString()} pings.` : '', i.bed_agreement_cm != null ? `Crossing lines agree on the bed to ${i.bed_agreement_cm} cm.` : '', i.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', volume.seaNote].filter(Boolean).join(' ');
 }
 function limits() { const top = val('v-top'); return { level: Math.max(2, Math.round(val('v-level') * 255)), top, bottom: Math.max(top + 0.05, val('v-bottom')) }; }
 /** Instant part of a cut, done by the graphics card. */
@@ -1103,10 +1218,10 @@ function facts() {
   const k = kind(), i = k === 'raw' && volume?.source !== 'lines' ? null : volume?.info, on = k === 'raw' ? lines.filter(l => l.on) : [], f = filters(), pings = on.reduce((a, l) => a + l.pings, 0), kinds = v => [...new Set(v)].sort((a, b) => a - b).join(', ');
   return {
     kind: k, info: i, ahead: tuned.ahead, right: tuned.right, fits: stock?.offset, example: !!example, palette: $('palette').value, files: k === 'raw' ? on.length : volumeFiles.length, pings, high: +val('hf'), khz: kinds(on.map(l => (val('hf') ? l.hf : l.lf) / 1000)), corrected: on.some(l => l.corrected), start: kinds(on.map(l => l.start)), sound: kinds(on.map(l => l.sound)),
-    rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10], gain: f[6], water: f[11], swell: f[12], multiples: f[13] },
+    lost: on.reduce((a, l) => a + (l.lost || 0), 0), rtk: Math.round(on.reduce((a, l) => a + l.rtk * l.pings, 0) / Math.max(1, pings)), filters: { band: f[1] ? [f[0], f[1]] : null, ringing: f[2], spike: f[3], stack: f[4], noise: f[5], agc: f[7], median: f[8], rise: !!f[9], cut: f[10], gain: f[6], water: f[11], swell: f[12], multiples: f[13] },
     way: $('f-way').value, colour: `${$('palette').value !== 'report15' ? `Full colour is the 97th percentile of the line's strength` : $('f-way').value === 'report' && k === 'raw' ? 'The 15 colours change at the same strengths as in the report\'s Applecross sections' : 'The report\'s 15 colours, scaled to the 97th percentile of the line\'s strength'}${val('gain') ? `, ${val('gain') > 0 ? '÷' : '×'} ${(10 ** Math.abs(val('gain'))).toFixed(1)}` : ''}${$('palette').value !== 'report15' ? ', or twice the weakest shown if that is higher' : ''}. Echoes under ${Math.round(val('v-level') * 100)}% on the 3D's strength scale are hidden.`,
     area: i && `${(i.nx * i.cell).toFixed(0)} × ${(i.ny * i.cell).toFixed(0)} m`, from: i?.from, to: i?.to, cell: i?.cell ?? val('b-cell'), asked: i?.asked ?? val('b-cell'), matched: k === 'raw' && tuned.level ? matched : null, lowest: Math.max(0, ...on.map(l => Math.abs(l.lower))), dz: i?.dz ?? 0.02, reach: i?.reach ?? val('b-reach'), pick: i?.pick ? Math.round(i.pick * 100) : tuned.pick, agree: i?.bed_agreement_cm,
-    unit: tuned.unit, zone: local ? '' : $('zone').value, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
+    unit: tuned.unit, zone: zoneNow(), loose: on.filter(l => l.loose).length, seaWay, note: i?.note ? `${i.note[0].toUpperCase()}${i.note.slice(1)}.` : '', sections: isCut(), tracks: !!i?.tracks, step: volume?.step, top: val('v-top'), bottom: val('v-bottom'), level: Math.round(val('v-level') * 100), tint: tint().map(v => byDepth ? cm(v) : `${Math.round(v * 100)}%`), byDepth, speck: val('v-speck') && 2 ** val('v-speck'),
     photo: !$('g-credit').hidden, sea: (i && volume.sea?.cell) || seaMap?.cell || 0, lift: i && volume.sea ? lift + val('m-nudge') : null,
   };
 }
@@ -1159,7 +1274,7 @@ async function importAgain(t) {
     await tune(t);
     if (k === 'ascii') {
       if (view() === 'site') busy('Reading again'); const unit = volume.info.unit || 1; let info; try { info = await readAscii(); } catch (e) { await tune(was); throw e; }
-      if (isCut()) for (const l of lines) move(l, d => d * info.unit / unit);
+      if (isCut()) { for (const l of lines) move(l, d => d * info.unit / unit); tapes = tapes.map(t => atDepth(t, info.unit / unit)); showTapes(); }
       await setVolume(info, volume.name, 'file', undefined, true);
     } else {
       crossMap = null; for (const l of lines) seat(l); paintTracks(); paintNow(); await rematch();
@@ -1199,7 +1314,7 @@ async function openExample(x) {
     $('b-area').prepend(new Option(x.wreck, 'site')); stock = { file: there(x.volume + stamp), area: x.area, view: x.view, log: x.log, offset: x.offset, matched: x.matched };
     setWay('report'); setAll({ ...x.settings, 'b-area': 'site' }); stock.level = x.settings['v-level']; stock.filters = filterKey();
     openLines(x.start); document.body.classList.remove('opening'); say(''); stock.key = volumeKey();
-    const seen = ask('seabed', { file: there(x.seabed + stamp) }).then(() => { sea = true; });
+    const seen = readSea(there(x.seabed + stamp));
     await drawMap(); $('mapwrap').classList.remove('waiting'); await seen; await gridSea();
   } finally { early = false; pump(); }
   await settle(); ensureVolume();

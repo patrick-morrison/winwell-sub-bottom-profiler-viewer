@@ -28,11 +28,13 @@ fn past_pulse(f: &RawFile, e: &[Vec<f32>]) -> usize {
 }
 
 /// Where the outgoing pulse has died away, and the bed in every ping, in samples.
-pub fn pick(f: &RawFile, e: &[Vec<f32>]) -> (usize, Vec<f32>) {
+pub fn pick(f: &RawFile, e: &[Vec<f32>]) -> (usize, Vec<f32>) { pick_at(f, e, SHARE) }
+/// The same, with another share of the usual peak to look for.
+pub fn pick_at(f: &RawFile, e: &[Vec<f32>], share: f32) -> (usize, Vec<f32>) {
     let skip = past_pulse(f, e);
     let peaks: Vec<f32> = e.iter().map(|p| p[skip.min(p.len())..].iter().cloned().fold(0.0, f32::max)).collect();
     let usual = middle(&mut peaks.clone());
-    let mut raw: Vec<f32> = e.iter().zip(&peaks).map(|(p, m)| (skip + p[skip.min(p.len())..].iter().position(|v| *v >= SHARE * m.min(usual)).unwrap_or(0)) as f32).collect();
+    let mut raw: Vec<f32> = e.iter().zip(&peaks).map(|(p, m)| (skip + p[skip.min(p.len())..].iter().position(|v| *v >= share * m.min(usual)).unwrap_or(0)) as f32).collect();
     // A shoal of fish can outlast that. Where the pick is well above the line's own bed, and there is quiet water under it
     // before an echo at the bed, the bed is the one below. Something standing on the bed has no such gap, and stays.
     let (away, gap, thin) = ((0.6 / f.dz()) as usize, (0.3 / f.dz()) as usize, raw.iter().step_by(8).cloned().collect::<Vec<_>>());
@@ -41,7 +43,7 @@ pub fn pick(f: &RawFile, e: &[Vec<f32>]) -> (usize, Vec<f32>) {
         let bed = middle(&mut thin[k.saturating_sub(50)..(k + 51).min(thin.len())].to_vec()) as usize;
         let (at, from) = (raw[i] as usize, bed.saturating_sub(away));
         if at >= from { continue; }
-        let lim = SHARE * peaks[i].min(usual);
+        let lim = share * peaks[i].min(usual);
         let Some(low) = (from..(bed + away).min(p.len())).find(|k| p[*k] >= lim) else { continue };
         let (mut run, mut most) = (0, 0);
         for v in &p[at..low] { run = if *v < lim { run + 1 } else { 0 }; most = most.max(run); }
@@ -93,11 +95,15 @@ pub fn meetings(lines: &[Trace]) -> Vec<(usize, usize, f64)> {
     all.sort_unstable_by_key(|q| (q.0, q.1, q.2));
     let mut o = vec![];
     for g in all.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) { for i in 0..g.len() { for j in i + 1..g.len().min(i + 9) {
-        let d = (g[i].3 - g[j].3) as f64;
-        // Half a metre apart is one line on the bed and the other on something else.
-        if d.abs() < 0.5 { o.push((g[i].2, g[j].2, d)); }
+        o.push((g[i].2, g[j].2, (g[i].3 - g[j].3) as f64));
     } } }
     o
+}
+/// Still this far apart once the tide is out, m, is one line on the bed and the other on something else.
+pub const STRAY: f64 = 0.5;
+/// The meetings that agree to within STRAY once each line has moved by its shift.
+pub fn agreeing(m: &[(usize, usize, f64)], shift: &[f64]) -> Vec<(usize, usize, f64)> {
+    m.iter().filter(|q| (q.2 - shift[q.0] + shift[q.1]).abs() < STRAY).copied().collect()
 }
 /// The middle and the 90th percentile gap, in metres, once each line has moved by its shift.
 pub fn gaps(m: &[(usize, usize, f64)], shift: &[f64]) -> Option<(f64, f64)> {
@@ -108,12 +114,28 @@ pub fn gaps(m: &[(usize, usize, f64)], shift: &[f64]) -> Option<(f64, f64)> {
 
 /// How much deeper each of `n` lines lies than the rest, m, from where they cross. The middle line is at 0, and a line
 /// that meets others in fewer than four squares is left there. On a tidal site this is the tide.
+/// Every meeting counts at first, however far apart, so a tide of metres is found. Then the strays are left out and it is done again.
 pub fn shifts(m: &[(usize, usize, f64)], n: usize) -> Vec<f64> {
-    let (mut s, mut met) = (vec![0f64; n], vec![0u32; n]);
+    let wide = solved(m, n, 30);
+    solved(&agreeing(m, &wide), n, 6)
+}
+/// Which group of lines that meet each other each line is in. 0 is a line that meets too few others to be matched to them.
+/// Nothing ties one group's depths to another's.
+pub fn groups(m: &[(usize, usize, f64)], n: usize) -> Vec<usize> {
+    let mut met = vec![0u32; n];
     for q in m { met[q.0] += 1; met[q.1] += 1; }
-    let m: Vec<_> = m.iter().filter(|q| met[q.0] > 3 && met[q.1] > 3).collect();
+    let tied = |i: usize| met[i] > 3;
+    let mut g: Vec<usize> = (0..n).map(|i| if tied(i) { i + 1 } else { 0 }).collect();
+    fn top(g: &mut [usize], mut i: usize) -> usize { while g[i] != i + 1 { let up = g[i] - 1; g[i] = g[up]; i = up; } i }
+    for q in m { if tied(q.0) && tied(q.1) { let (a, b) = (top(&mut g, q.0), top(&mut g, q.1)); g[a.max(b)] = a.min(b) + 1; } }
+    let mut seen = vec![];
+    (0..n).map(|i| if g[i] == 0 { 0 } else { let t = top(&mut g, i); seen.iter().position(|s| *s == t).unwrap_or_else(|| { seen.push(t); seen.len() - 1 }) + 1 }).collect()
+}
+fn solved(m: &[(usize, usize, f64)], n: usize, rounds: usize) -> Vec<f64> {
+    let (mut s, group) = (vec![0f64; n], groups(m, n));
+    let m: Vec<_> = m.iter().filter(|q| group[q.0] > 0 && group[q.1] > 0).collect();
     if m.is_empty() { return s; }
-    for _ in 0..6 {
+    for _ in 0..rounds {
         // Least squares, with each gap weighted down by its size last time, so wrong picks count for little.
         let (mut a, mut b, mut all) = (vec![0f64; n * n], vec![0f64; n], 0.0);
         for (i, j, d) in m.iter().map(|q| (q.0, q.1, q.2)) {
@@ -124,10 +146,13 @@ pub fn shifts(m: &[(usize, usize, f64)], n: usize) -> Vec<f64> {
         for i in 0..n { a[i * n + i] += all * 1e-6 + 1e-9; }
         s = solve(a, b);
     }
-    let mut v: Vec<f64> = (0..n).filter(|i| met[*i] > 3).map(|i| s[i]).collect();
-    v.sort_unstable_by(f64::total_cmp);
-    let mid = v[v.len() / 2];
-    (0..n).map(|i| if met[i] > 3 { s[i] - mid } else { 0.0 }).collect()
+    // Each group is set about its own middle line.
+    let mids: Vec<f64> = (1..=group.iter().cloned().max().unwrap_or(0)).map(|g| {
+        let mut v: Vec<f64> = (0..n).filter(|i| group[*i] == g).map(|i| s[i]).collect();
+        v.sort_unstable_by(f64::total_cmp);
+        v[v.len() / 2]
+    }).collect();
+    (0..n).map(|i| if group[i] > 0 { s[i] - mids[group[i] - 1] } else { 0.0 }).collect()
 }
 /// Cholesky, for a symmetric matrix.
 fn solve(mut a: Vec<f64>, mut b: Vec<f64>) -> Vec<f64> {
@@ -178,5 +203,30 @@ mod tests {
         for i in 1..24 { assert!((s[i] - s[0] - tide(i)).abs() < 0.004, "{i} {}", s[i] - s[0]); }
         assert!(gaps(&m, &s).unwrap().0 < 0.002 && gaps(&m, &[0.0; 24]).unwrap().0 > 0.03);
         assert_eq!(shifts(&[], 2), [0.0, 0.0]);
+        // Two groups that never cross, with a metre of tide between them, and a line alone.
+        let m: Vec<_> = (0..10).flat_map(|_| [(0, 1, 0.2), (3, 4, 0.4)]).collect();
+        assert_eq!(groups(&m, 5), [1, 1, 0, 2, 2]);
+        let s = shifts(&m, 5);
+        assert!((s[0] - s[1] - 0.2).abs() < 1e-3 && (s[3] - s[4] - 0.4).abs() < 1e-3 && s[2] == 0.0, "{s:?}");
+    }
+
+    #[test]
+    fn a_tide_of_metres_is_taken_out() {
+        // Two metres over the day, far more than STRAY, with one pick in ten on something 1.2 m above the bed.
+        let tide = |i: usize| 1.0 - (i as f64 / 39.0 * std::f64::consts::PI).cos();
+        for seed in 1..=8u64 {
+            let mut r = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut wrong = || { r ^= r << 13; r ^= r >> 7; r ^= r << 17; r % 10 == 0 };
+            let lines: Vec<Trace> = (0..40).map(|i| (0..90).map(|k| {
+                let (x, y) = if i % 2 == 0 { (k, i as i32 * 2) } else { (i as i32 * 2, k) };
+                (x, y, (7.0 + x as f64 * 0.01 + tide(i) - if wrong() { 1.2 } else { 0.0 }) as f32)
+            }).collect()).collect();
+            let m = meetings(&lines);
+            let s = shifts(&m, 40);
+            for i in 1..40 { assert!((s[i] - s[0] - tide(i)).abs() < 0.01, "set {seed}, line {i}: {} for {}", s[i] - s[0], tide(i)); }
+            let kept = agreeing(&m, &s);
+            assert!(kept.len() < m.len() && kept.len() * 10 > m.len() * 7, "{} of {}", kept.len(), m.len());
+            assert!(gaps(&kept, &s).unwrap().1 < 0.01);
+        }
     }
 }

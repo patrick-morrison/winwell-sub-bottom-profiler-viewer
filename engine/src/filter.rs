@@ -39,6 +39,7 @@ const FULL: f64 = 32768.0;
 pub const HELP: &str = "  Filters (ascii, section, grid and score), off unless given:
         --band 5-15     keep only these frequencies, kHz
         --ringing 401   remove echoes that repeat ping after ping, using this many pings
+        (--ringing, --stack and --median take an odd number, and an even one goes up by one)
         --despike 4     drop one-ping spikes this many times stronger than their neighbours
         --stack 5       average this many neighbouring pings
         --median 3      take the middle value of this many neighbouring pings
@@ -61,9 +62,9 @@ impl Filters {
                 let (a, b) = s.split_once('-').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))).filter(|(a, b)| *a > 0.0 && b > a).ok_or("--band looks like 5-15")?;
                 self.band = Some((a, b));
             }
-            "--ringing" => self.ringing = n(val()?)? as usize, "--stack" => self.stack = n(val()?)? as usize,
+            "--ringing" => self.ringing = n(val()?)? as usize | 1, "--stack" => self.stack = n(val()?)? as usize | 1,
             "--despike" => self.despike = n(val()?)?, "--noise" => self.noise = n(val()?)?,
-            "--median" => self.median = n(val()?)? as usize, "--rise" => self.rise = true, "--cut" => self.cut = n(val()?)? / 100.0,
+            "--median" => self.median = n(val()?)? as usize | 1, "--rise" => self.rise = true, "--cut" => self.cut = n(val()?)? / 100.0,
             "--water" => self.water = n(val()?)?, "--multiples" => self.multiples = n(val()?)?.min(100.0) / 100.0, "--swell" => self.swell = n(val()?)?,
             "--gain" => self.gain = n(val()?)?, "--agc" => self.agc = n(val()?)?,
             _ => return Ok(false),
@@ -121,10 +122,11 @@ impl Filters {
         if self.noise > 0.0 {
             // The quiet end of each ping's own samples stands in for its noise, so pings
             // hit by propeller or bubble noise are turned down more than clean ones.
-            for p in &mut e {
-                let mut q = p.clone();
+            for (i, p) in e.iter_mut().enumerate() {
+                let (top, end) = f.heard(i);
+                let mut q = p[top..end].to_vec();
                 q.sort_by(f32::total_cmp);
-                let level = q[ns / 8] * self.noise as f32;
+                let level = q.get(q.len() / 8).copied().unwrap_or(0.0) * self.noise as f32;
                 for v in p { *v = (*v - level).max(0.0); }
             }
         }
@@ -153,12 +155,13 @@ impl Filters {
         }
         if self.agc > 0.0 {
             let half = ((self.agc / f.dz() / 2.0) as usize).max(1);
-            for p in &mut e {
+            for (i, p) in e.iter_mut().enumerate() {
+                let (top, end) = f.heard(i);
                 let mut c = vec![0f64; ns + 1];
-                for k in 0..ns { c[k + 1] = c[k] + p[k] as f64; }
-                let whole = c[ns] / ns as f64;
-                for k in 0..ns {
-                    let (a, b) = (k.saturating_sub(half), (k + half + 1).min(ns));
+                for k in top..end { c[k + 1] = c[k] + p[k] as f64; }
+                let whole = (c[end] - c[top]) / (end - top).max(1) as f64;
+                for k in top..end {
+                    let (a, b) = (k.saturating_sub(half).max(top), (k + half + 1).min(end));
                     let m = (c[b] - c[a]) / (b - a) as f64;
                     // The added share of the ping mean stops silence being blown up into signal.
                     p[k] = (p[k] as f64 * 1000.0 / (m + 0.1 * whole + 1e-6)) as f32;
@@ -168,6 +171,11 @@ impl Filters {
         e
     }
 
+    /// The bed in every ping, in samples, for depths below it. It is picked from the plain signal, so that no filter can move it
+    /// but the one for swell, which moves the pings themselves.
+    pub fn bed(&self, f: &RawFile, hf: bool, share: f64) -> Vec<f32> {
+        bed::pick_at(f, &Filters { median: 3, swell: self.swell, ..Default::default() }.apply(f, hf), share as f32).1
+    }
     /// The steps that need to know where the bed is.
     fn from_bed(&self, f: &RawFile, e: &mut [Vec<f32>]) {
         let (ns, dz) = (f.samples, f.dz());
@@ -175,8 +183,9 @@ impl Filters {
         if self.water > 0.0 {
             // From past the outgoing pulse to 30 cm above the bed.
             let (a, up) = (skip + (0.1 / dz) as usize, (0.3 / dz) as usize);
-            for (p, b) in e.iter_mut().zip(&bed) {
-                let w = p.get(a..(*b as usize).saturating_sub(up)).unwrap_or(&[]);
+            for (i, (p, b)) in e.iter_mut().zip(&bed).enumerate() {
+                let (top, end) = f.heard(i);
+                let w = p.get(a.max(top)..(*b as usize).saturating_sub(up).min(end)).unwrap_or(&[]);
                 if w.len() < 8 { continue; }
                 let level = w.iter().sum::<f32>() / w.len() as f32 * self.water as f32;
                 for v in p { *v = (*v - level).max(0.0); }
@@ -243,6 +252,20 @@ mod tests {
             pings: (0..pings).map(|i| Ping { lf: (0..400).map(|k| f(i, k) as i16).collect(), ..Default::default() }).collect(), ..Default::default() }
     }
     fn tone(khz: f64, k: usize) -> f64 { 5000.0 * (std::f64::consts::TAU * khz * 1000.0 / 70_275.0 * k as f64).sin() }
+
+    /// The same echoes, once in a plain record and once with the recording window moved 200 samples down a longer one.
+    #[test]
+    fn a_moved_window_does_not_change_the_filters() {
+        let wave = |k: usize| ((if (150..180).contains(&k) { 9000.0 } else { 300.0 }) * (k as f32 * std::f32::consts::TAU * 10_000.0 / 75_000.0).sin()) as i16;
+        let file = |lead: usize, ns: usize| RawFile { samples: ns, sample_rate: 75_000.0, sound_speed: 1500.0, lf_hz: 10_000, pings: (0..30).map(|_| crate::raw::Ping { lf: (0..ns).map(|k| if k >= lead && k < lead + 400 { wave(k - lead) } else { 0 }).collect(), own: (ns > 400).then_some((lead, lead + 400)), ..Default::default() }).collect(), ..Default::default() };
+        for flt in [Filters { noise: 2.0, ..Default::default() }, Filters { agc: 1.0, ..Default::default() }] {
+            let (a, b) = (flt.apply(&file(0, 400), false), flt.apply(&file(200, 600), false));
+            let plain = Filters::default().apply(&file(0, 400), false);
+            assert!(a[15] != plain[15]);
+            // Away from the ends, where the envelope sees past the edge of the record.
+            for k in 40..360 { let (x, y) = (a[15][k], b[15][k + 200]); assert!((x - y).abs() <= 0.02 * x.max(1.0) + 1.0, "{flt:?} {k}: {x} {y}"); }
+        }
+    }
 
     #[test]
     fn band_keeps_signal_and_drops_the_rest() {

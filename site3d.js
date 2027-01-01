@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { palettes, colour, onBlack } from './palettes.js';
 import { paintLabels } from './labels.js';
+import { makeVeil } from './veil.js';
+import { stretched } from './figure.js';
 
 export function makeSite(canvas, host, { names = () => [], labelled = () => true, drawn = () => {} } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -17,8 +19,10 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
   scene.add(world); world.add(stretch); stretch.add(shift);
   const ramp = new THREE.DataTexture(new Uint8Array(256 * 4), 256, 1); ramp.colorSpace = THREE.SRGBColorSpace; ramp.magFilter = THREE.LinearFilter;
   const uniforms = { ramp: { value: ramp }, size: { value: 1 }, opacity: { value: 0.4 }, cell: { value: 0.1 }, px: { value: 800 }, byDepth: { value: 0 }, range: { value: new THREE.Vector2(0, 2) }, beds: { value: null }, grid: { value: new THREE.Vector3() }, half_: { value: new THREE.Vector2() }, level: { value: 0 }, tint: { value: new THREE.Vector2(0, 1) }, speck: { value: 0 }, boost: { value: 1 }, most: { value: 60 } };
-  let dirty = true, needView = false, move = null;
+  let dirty = true, stirred = false, needView = false, move = null;
   const draw = () => { dirty = true; };
+  /** Something other than the survey moved or changed: a person, a pointer, a measurement or a label. */
+  const stir = () => { stirred = true; headset?.marked(); };
   orbit.addEventListener('change', draw);
   const pointMat = new THREE.ShaderMaterial({ uniforms, transparent: true, depthWrite: false,
     // position holds the voxel's east, north and depth index. A little scatter hides the voxel grid when looking straight along it.
@@ -117,10 +121,15 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
   }
   /** Index of the first point in a batch at least as strong as `v`. */
   const start = (b, v) => { let lo = 0, hi = b.n; while (lo < hi) { const m = (lo + hi) >> 1; if (b.p[m * 4 + 3] >= v) hi = m; else lo = m + 1; } return lo; };
+  const veil = makeVeil(renderer, scene, camera, points, pointMat, () => [surface, fence]);
+  function lay() {
+    allot(1); veil.take((mat, f) => { const v = Math.ceil(from + (255 - from) * 0.3); for (const b of batches) { const a = start(b, v); b.o.material = mat; b.o.visible = a < b.n; b.o.geometry.setDrawRange(a, b.n - a); } f(); });
+    for (const b of batches) { b.o.material = pointMat; b.o.visible = false; }
+  }
   const showing = () => batches.reduce((a, b) => a + b.n - start(b, from), 0);
   /** Draws an even share of every strength, made more opaque to match, so that thinning does not change the picture. */
   function allot(share) {
-    uniforms.boost.value = 1 / share;
+    uniforms.boost.value = 1 / share; veil.off();
     for (const b of batches) {
       const g = b.o.geometry, a = start(b, from); b.o.visible = a < b.n; g.clearGroups(); b.o.material = share < 1 ? thinned : pointMat;
       if (share === 1) { g.setDrawRange(a, b.n - a); continue; }
@@ -133,13 +142,16 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
     if (buf.byteLength !== batches.reduce((a, b) => a + b.n, 0)) return false; let i = 0;
     for (const b of batches) { const a = b.o.geometry.getAttribute('body'); a.array.set(new Uint8Array(buf, i, b.n)); a.needsUpdate = true; i += b.n; } draw(); headset?.changed(); return true;
   }
-  /** Every point in view under the present settings, in random order. */
-  function gather() {
-    const { x: top, y: bottom } = uniforms.range.value, sp = uniforms.speck.value, beds = uniforms.beds.value.image.data, at = []; let n = 0;
-    for (const b of batches) { const e = start(b, from), body = b.o.geometry.getAttribute('body').array, k = new Uint32Array(b.n - e); let m = 0;
-      for (let i = e; i < b.n; i++) { const d = info.from + (b.p[i * 4 + 2] + 0.5) * info.dz - beds[b.p[i * 4 + 1] * info.nx + b.p[i * 4]]; if (d >= top && d <= bottom && !(body[i] > 0 && body[i] <= sp)) k[m++] = i; } at.push(k.subarray(0, m)); n += m; }
-    const o = new BigUint64Array(n); let i = 0; for (const [j, k] of at.entries()) { const w = new BigUint64Array(batches[j].p.buffer); for (const q of k) o[i++] = w[q]; }
-    for (i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), t = o[i]; o[i] = o[j]; o[j] = t; } return new Uint16Array(o.buffer);
+  /** Up to about `most` of the points in view under the present settings, in random order, and how many there are in all. Done in steps, so a headset can fit them between frames. */
+  function* gather(most = Infinity) {
+    const { x: top, y: bottom } = uniforms.range.value, sp = uniforms.speck.value, { image: { data: beds } } = uniforms.beds.value, { nx, dz, from: top0 } = info, n = showing(), share = Math.min(1, most / Math.max(1, n)), skip = 1 / Math.log(1 - share), o = new Uint32Array(2 * Math.min(n, Math.ceil(n * share * 1.01) + 2000)); let m = 0, k = 0;
+    const hop = share === 1 ? () => 0 : () => Math.floor(Math.log(1 - Math.random()) * skip);
+    for (const { p, n: many, o: { geometry }, ...b } of [...batches]) { const body = geometry.getAttribute('body').array, w = new Uint32Array(p.buffer);
+      for (let i = start({ p, n: many, ...b }, from) + hop(); i < many && m < o.length; i += 1 + hop()) {
+        const d = top0 + (p[i * 4 + 2] + 0.5) * dz - beds[p[i * 4 + 1] * nx + p[i * 4]]; if (d >= top && d <= bottom && !(body[i] > 0 && body[i] <= sp)) { o[m++] = w[i * 2]; o[m++] = w[i * 2 + 1]; } if (!(++k & 4095)) yield;
+      } }
+    for (let i = m / 2 - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), a = o[i * 2], b = o[i * 2 + 1]; o[i * 2] = o[j * 2]; o[i * 2 + 1] = o[j * 2 + 1]; o[j * 2] = a; o[j * 2 + 1] = b; if (!(i & 4095)) yield; }
+    return { points: new Uint16Array(o.buffer, 0, m * 2), total: Math.round(m / 2 / share) };
   }
   /** Where the middle 96% of the points on screen lie, by strength 0 to 1 or by depth below the bed. Nothing if there are too few. */
   function inView(byDepth) {
@@ -198,19 +210,40 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
   }
 
   /** Where the labels are in a view w by h, leaving out any behind it. Each is { at: [east, north], d, text, key }. */
-  function spots(w, h) {
+  function spots(w, h, of = names()) {
     if (!info) return []; const [e, n] = middle(), v = new THREE.Vector3(); shift.updateWorldMatrix(true, false);
-    return names().map(q => { v.set(q.at[0] - e, -q.d, -(q.at[1] - n)).applyMatrix4(shift.matrixWorld).project(camera); return { x: (v.x + 1) * w / 2, y: (1 - v.y) * h / 2, text: q.text, key: q.key, seen: Math.abs(v.z) < 1 }; }).filter(q => q.seen);
+    return of.map(q => { v.set(q.at[0] - e, -q.d, -(q.at[1] - n)).applyMatrix4(shift.matrixWorld).project(camera); return { x: (v.x + 1) * w / 2, y: (1 - v.y) * h / 2, text: q.text, key: q.key, seen: Math.abs(v.z) < 1 }; }).filter(q => q.seen);
+  }
+
+  /** The place on the riverbed under a point of the canvas, 0 to 1 across and down, as { at: [east, north], d }. The bed is a height at each cell, so the sight line is walked until it goes under. */
+  function touch(x, y) {
+    if (!info) return null; const [e, n] = middle(), ray = new THREE.Raycaster(); camera.updateMatrixWorld(); ray.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), camera); shift.updateWorldMatrix(true, false); const r = ray.ray.applyMatrix4(shift.matrixWorld.clone().invert());
+    const beds = uniforms.beds.value.image.data, w = (info.nx - 1) * info.cell / 2, h = (info.ny - 1) * info.cell / 2, bedAt = p => { const i = Math.round((p.x + w) / info.cell), j = Math.round((h - p.z) / info.cell); return i < 0 || j < 0 || i >= info.nx || j >= info.ny ? NaN : beds[j * info.nx + i]; };
+    const box = new THREE.Box3(new THREE.Vector3(-w, -bedMid - 30, -h), new THREE.Vector3(w, -bedMid + 30, h)), p = new THREE.Vector3(), d = r.direction.clone().normalize(), o = r.origin.clone(); if (!box.containsPoint(o)) { if (!r.intersectBox(box, p)) return null; o.copy(p); }
+    const pace = Math.max(info.cell, span() / 1500), most = span() * 3 + 60; let last = null; for (let t = 0; t < most; t += pace) { p.copy(d).multiplyScalar(t).add(o); if (!box.containsPoint(p) && t > pace) break; const b = bedAt(p); if (Number.isFinite(b)) { if (-p.y >= b) return { at: [p.x + e, n - p.z], d: b }; last = p.clone(); } }
+    // Past the edge of what was surveyed, the usual depth of the bed stands in.
+    const t = (-bedMid - o.y) / d.y; if (!(t > 0) || t > most * 2) return null; p.copy(d).multiplyScalar(t).add(o); return Math.abs(p.x) < w * 1.5 && Math.abs(p.z) < h * 1.5 ? { at: [p.x + e, n - p.z], d: bedMid } : null;
+  }
+
+  // ---- measurements between two places ----
+  // Each is a line with a ball at each end. They are drawn over everything, a few pixels wide however far away they are.
+  let tapes = [], loose = () => []; const ropes = new THREE.Group(), rod = new THREE.CylinderGeometry(1, 1, 1, 8).rotateX(Math.PI / 2), ball = new THREE.SphereGeometry(1, 12, 8), inks = [[0x0b0e11, 1008, 1.9], [0xffffff, 1009, 1]].map(([color, o, fat]) => ({ m: new THREE.MeshBasicMaterial({ color, depthTest: false, depthWrite: false, transparent: true }), o, fat })); world.add(ropes);
+  const ta = new THREE.Vector3(), tb = new THREE.Vector3(), tc = new THREE.Vector3(), eyeAt = new THREE.Vector3();
+  function layTapes(cam) {
+    const all = info ? [...tapes, ...loose()] : []; while (ropes.children.length > all.length) ropes.remove(ropes.children.at(-1)); if (!all.length) return;
+    while (ropes.children.length < all.length) { const g = new THREE.Group(); for (const { m, o } of inks) for (const shape of [rod, ball, ball]) { const p = new THREE.Mesh(shape, m); p.renderOrder = o; p.frustumCulled = false; g.add(p); } ropes.add(g); }
+    const [e, n] = middle(), put = (v, q) => world.worldToLocal(shift.localToWorld(v.set(q[0] - e, -q[2], n - q[1]))); shift.updateWorldMatrix(true, false); cam.getWorldPosition(eyeAt); const k = 1 / world.getWorldScale(tc).x; 
+    all.forEach((t, i) => { put(ta, t.a); put(tb, t.b); const g = ropes.children[i], long = ta.distanceTo(tb), thick = world.localToWorld(tc.lerpVectors(ta, tb, 0.5)).distanceTo(eyeAt) * k * 0.0013; g.children.forEach((p, j) => { const fat = thick * inks[j < 3 ? 0 : 1].fat, part = j % 3; if (part) { p.position.copy(part === 1 ? ta : tb); p.scale.setScalar(fat * 2.2); } else { p.position.lerpVectors(ta, tb, 0.5); p.scale.set(fat, fat, Math.max(long, 1e-6)); p.up.set(0, 1, 0.0001); p.lookAt(world.localToWorld(tc.copy(tb))); } }); });
   }
 
   // The headset code is only fetched where there is a headset, once there is something to show in it.
-  let headset = null, asked = false;
+  let headset = null, asked = false, company = null; // the other people in a shared space
   async function wear() {
     if (asked || !navigator.xr) return; asked = true;
     if (!(await Promise.all(['immersive-ar', 'immersive-vr'].map(m => navigator.xr.isSessionSupported(m).catch(() => false)))).some(Boolean)) return;
     headset = await (await import('./headset.js')).makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids: [surface, bed, sea], uniforms, extent: () => [span(), info.dz * info.nz * stretch.scale.y || 3],
-      frame: shift, marks: () => { if (!labelled()) return []; const [e, n] = middle(); return names().map(q => ({ key: q.key, text: q.text, at: new THREE.Vector3(q.at[0] - e, -q.d, -(q.at[1] - n)) })); },
-      onStart() { orbit.enabled = false; host.classList.add('worn'); }, onEnd() { orbit.enabled = true; host.classList.remove('worn'); camera.fov = 45; camera.zoom = 1; size(); view(); } });
+      frame: shift, marks: () => { const all = labelled(), [e, n] = middle(); const spot = ({ at, d }, v) => v.set(at[0] - e, -d, -(at[1] - n)); return names().filter(q => all || q.live).map(q => ({ key: q.key, text: q.text, at: spot(q, new THREE.Vector3()), ...(q.live && { live: v => { const p = q.live(); if (p) spot(p, v); } }) })); },
+      company: () => company, tapes: layTapes, onStart() { veil.off(); orbit.enabled = false; host.classList.add('worn'); }, onEnd() { orbit.enabled = true; host.classList.remove('worn'); camera.fov = 45; camera.zoom = 1; size(); view(); } });
   }
 
   // A plain scale bar, true on the riverbed at the middle of the view.
@@ -219,7 +252,7 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
   function rulerFor(high) {
     const away = camera.position.distanceTo(orbit.target), down = (camera.position.y - orbit.target.y) / away, bed = (camera.position.y - 0.5 * stretch.scale.y) / down;
     const m = 2 * (down > 0.2 && bed > away * 0.5 && bed < away * 2 ? bed : away) * Math.tan(camera.fov * Math.PI / 360) / high, most = 130 * m, p = 10 ** Math.floor(Math.log10(most)), n = [5, 2, 1].find(k => k * p <= most) * p;
-    return { width: n / m, text: n < 1 ? `${Math.round(n * 100)} cm` : `${n} m` };
+    return { width: n / m, text: `${n < 1 ? `${Math.round(n * 100)} cm` : `${n} m`}${stretched(stretch.scale.y)}` };
   }
   function scaleBar() { const r = rulerFor(canvas.clientHeight); rule.hidden = false; rule.firstChild.textContent = r.text; rule.lastChild.style.width = `${r.width}px`; }
 
@@ -230,7 +263,7 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
     if (headset?.on) { headset.frame(now); return; }
     if (!info || !canvas.clientWidth) return;
     if (move) { const t = Math.min(1, (performance.now() - move.t) / 350), e = 1 - (1 - t) ** 3; camera.position.lerpVectors(move.a, move.b, e); orbit.target.lerpVectors(move.c, move.d, e); if (t === 1) move = null; draw(); }
-    orbit.update();
+    orbit.update(); if (company?.screen(performance.now())) stirred = true;
     // The nearest distance drawn follows the zoom. Fixed close up, surfaces lying together would flicker through each other from far away.
     if (dirty) { const near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60)); if (Math.abs(near / camera.near - 1) > 0.2) { camera.near = near; camera.updateProjectionMatrix(); } }
     if (dirty) {
@@ -238,11 +271,14 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
       // The next move starts from what this one could keep up with.
       const ms = now - last, n = showing(), going = ms < 250; last = now; dirty = false;
       if (!going) { share = Math.min(1, quick / n); slow = 0; } else { slow = ms > 40 ? slow + 1 : 0; if (slow > 3 && share * n > 5e5) { share *= 0.6; quick = share * n; slow = 0; } else if (ms < 20) quick = Math.max(quick, Math.min(2e7, share * n * 1.15)); }
-      allot(share); renderer.render(scene, camera); scaleBar(); drawn();
+      allot(share); layTapes(camera); renderer.render(scene, camera); scaleBar(); drawn(); stirred = false;
+    } else if (stirred) {
+      // While the view itself is moving, the next frame of that shows this too.
+      stirred = false; if (points.visible && batches.length && !veil.on && now - last > 200) { share = 1; lay(); } layTapes(camera); renderer.render(scene, camera); scaleBar(); drawn();
     } else if (share < 1 && now - last > 200) { share = 1; allot(1); renderer.render(scene, camera); }
   });
   return {
-    get headset() { return headset; }, setVolume, addPoints, get counts() { return { shown: showing(), held: batches.reduce((a, b) => a + b.n, 0), share }; }, setBodies, setSurface, inView, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view, spots, draw,
+    get headset() { return headset; }, get company() { return company; }, set company(c) { company = c; }, setVolume, addPoints, get counts() { return { shown: showing(), held: batches.reduce((a, b) => a + b.n, 0), share }; }, setBodies, setSurface, inView, setSea, seaPaint, seaStyle, setFence, setPhoto, setHome, view, spots, touch, draw, stir, setTapes(t) { tapes = t; stir(); }, set loose(f) { loose = f; }, get space() { return info && { frame: shift, middle: middle(), scene, renderer, camera, world, spin: orbit }; },
     show(o) { points.visible = o.points; surface.visible = o.surface; bed.visible = o.bed; seaOn = o.sea; seaShow(); fence.visible = o.fence; photoOn = o.photo; photo.visible = o.photo && !!photoMats[0].map; for (const m of photoMats) m.opacity = o.photoOpacity; draw(); },
     style(o) { stretch.scale.y = o.stretch; uniforms.size.value = o.size; uniforms.opacity.value = o.opacity; uniforms.level.value = o.level; uniforms.tint.value.set(...o.tint); from = o.from; uniforms.speck.value = o.speck; uniforms.range.value.set(o.top, o.bottom); const k = `${o.palette} ${o.by}${surface.visible ? ` ${o.deep}` : ''}`; look = o; if (k !== painted) { painted = k; paint(); } draw(); headset?.changed(o.size); },
     /** Where the camera is, to come back to. */
@@ -258,7 +294,7 @@ export function makeSite(canvas, host, { names = () => [], labelled = () => true
       if (needView) view(); const eye = camera.position.clone(); orbit.update(); if (set && !move) { camera.position.copy(place(set, w, h).to); camera.lookAt(orbit.target); }
       camera.near = Math.min(1, Math.max(0.05, camera.position.distanceTo(orbit.target) / 60));
       const bg = scene.background, ratio = renderer.getPixelRatio(), was = renderer.getSize(new THREE.Vector2()), aspect = camera.aspect, px = uniforms.px.value, c = document.createElement('canvas'), g = c.getContext('2d'); c.width = Math.round(w * k); c.height = Math.round(h * k);
-      renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); renderer.render(scene, camera); g.drawImage(canvas, 0, 0, c.width, c.height);
+      renderer.setPixelRatio(1); renderer.setSize(c.width, c.height, false); camera.aspect = w / h; camera.updateProjectionMatrix(); uniforms.px.value = c.height; scene.background = new THREE.Color(0x0b0e11); allot(1); layTapes(camera); renderer.render(scene, camera); g.drawImage(canvas, 0, 0, c.width, c.height);
       if (labels) c.names = paintLabels(g, labels(spots(w, h)), w, h, k);
       const r = rulerFor(h); camera.position.copy(eye); camera.lookAt(orbit.target); scene.background = bg; renderer.setPixelRatio(ratio); renderer.setSize(was.x, was.y, false); camera.aspect = aspect; camera.updateProjectionMatrix(); uniforms.px.value = px; allot(share); renderer.render(scene, camera); draw();
       g.fillStyle = '#fff'; if (scale) { const x = c.width - 16 * k, y = c.height - 18 * k; g.fillRect(x - r.width * k, y, r.width * k, 2 * k); g.font = `${12 * k}px system-ui, sans-serif`; g.textAlign = 'center'; g.fillText(r.text, x - r.width * k / 2, y - 6 * k); }

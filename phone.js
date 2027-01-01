@@ -30,8 +30,8 @@ export function makePhone({ step, changed, closeHow }) {
   function sheet(open) { if (open === body.contains('sheet')) return; if (open) closeHow(); body.toggle('sheet', open); $('l-open').setAttribute('aria-expanded', open); if (open) aside.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'center' }); }
   function fit() {
     sheet(false); place(aside, e => $('linebar').before(e));
-    for (const e of [$('clear'), label('l-even'), label('from'), label('floor')]) place(e, q => pop.prepend(q));
-    for (const e of [$('m-quick'), $('addsea3')]) place(e, q => pop3.append(q)); changed();
+    for (const e of [label('from'), label('floor')]) place(e, q => pop.prepend(q));
+    for (const e of [$('m-quick')]) place(e, q => pop3.append(q)); changed();
   }
   $('l-prev').onclick = () => step(-1); $('l-next').onclick = () => step(1); $('l-open').onclick = () => sheet(!body.contains('sheet')); $('shade').onclick = () => sheet(false);
   // Opening something from the lists shows it, so they get out of the way.

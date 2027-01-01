@@ -7,7 +7,7 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct State { file: Option<raw::RawFile>, build: Option<Builder>, parts: Vec<Part>, vol: Option<Volume>, at: Vec<u32>, out: Vec<u8>, split: usize,
     // ASCII exports read so far: points in metres, survey lines by file, and whether any gave depths in tenths.
-    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, files: usize,
+    pts: Vec<[f64; 4]>, tracks: Vec<(usize, Vec<[f64; 2]>)>, tenths: bool, unsure: bool, files: usize,
     // Sound speed to use in place of the one in each raw file, m/s. 0 keeps the file's own.
     sound: f64,
     // Where the transducer is from the antenna, m ahead and to starboard.
@@ -44,20 +44,8 @@ fn filters(v: &[f64]) -> Filters {
         s.file = None;
         let f = raw::parse_at("file", &b, s.sound).map_err(|e| e.0)?;
         if f.pings.is_empty() { return Err("no pings in this file".into()); }
-        let (t, q) = (raw::track(&f), &f.pings);
-        let len: f64 = t.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).filter(|d| d.is_finite()).sum();
-        let mut fixes = String::new();
-        let mut last = "";
-        for (i, p) in q.iter().enumerate() {
-            if (p.utc == last && i + 1 < q.len()) || !(p.lon.is_finite() && p.lat.is_finite() && p.easting.is_finite() && p.northing.is_finite()) { continue; }
-            last = &p.utc;
-            if !fixes.is_empty() { fixes.push(','); }
-            fixes += &format!("[{i},{:.7},{:.7},{:.2},{:.2}]", p.lon, p.lat, t[i][0], t[i][1]);
-        }
-        let clean = |s: &str| s.chars().filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\').collect::<String>();
-        let j = format!("{{\"date\":\"{}\",\"time\":\"{}\",\"pings\":{},\"samples\":{},\"dz\":{},\"zero\":{:.4},\"start\":{},\"corrected\":{},\"rate\":{},\"sound\":{},\"lf\":{},\"hf\":{},\"seconds\":{:.1},\"length\":{:.2},\"rtk\":{:.0},\"cut\":{},\"fixes\":[{fixes}]}}",
-            clean(&q[0].date), clean(&q[0].time), q.len(), f.samples, f.dz(), f.zero, f.start, f.corrected, f.sample_rate, f.sound_speed, f.lf_hz, f.hf_hz, q[q.len() - 1].clock_ms.wrapping_sub(q[0].clock_ms) as f64 / 1000.0, len,
-            100.0 * q.iter().filter(|p| p.fix == 4).count() as f64 / q.len() as f64, f.trailing_bytes > 0);
+        if raw::lost(&f) == f.pings.len() { return Err("no GPS positions in this file, so it can't go on the map".into()); }
+        let j = raw::details(&f);
         s.file = Some(f);
         Ok(j.into_bytes())
     })
@@ -70,26 +58,36 @@ fn filters(v: &[f64]) -> Filters {
     run(|s| {
         let f = s.file.as_ref().ok_or("no file is open")?;
         let (e, t) = (filters(&v).apply(f, hf != 0), raw::track(f));
-        let mut along = vec![0f64];
-        for w in t.windows(2) { let d = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]); along.push(along[along.len() - 1] + if d.is_finite() { d } else { 0.0 }); }
+        let along = raw::along(&t);
+        let holes = raw::holes(&along);
         let total = along[along.len() - 1];
         let n = width.clamp(1, 4000);
         let (mut img, mut hits) = (vec![0f32; n * f.samples], vec![0u32; n]);
+        // Where pings recorded only part of the depth, each row counts its own.
+        let part = f.pings.iter().any(|p| p.own.is_some());
+        let mut each = vec![0u32; if part { n * f.samples } else { 0 }];
         for (i, c) in e.iter().enumerate() {
             let x = if total > 1.0 { along[i] / total } else { i as f64 / e.len() as f64 };
             let x = (x - a) / (b - a).max(1e-9);
             if !(0.0..=1.0).contains(&x) { continue; }
             let x = ((x * n as f64) as usize).min(n - 1);
             hits[x] += 1;
-            for (y, v) in c.iter().enumerate() { img[y * n + x] += v; }
+            let (top, end) = f.heard(i);
+            for (y, v) in c.iter().enumerate().take(end).skip(top) { img[y * n + x] += v; if part { each[y * n + x] += 1; } }
         }
         let mut from = hits.iter().position(|h| *h > 0).ok_or("no pings in that part of the line")?;
         for x in 0..n {
-            if hits[x] > 0 { for y in 0..f.samples { img[y * n + x] /= hits[x] as f32; } from = x; }
+            if hits[x] > 0 { for y in 0..f.samples { img[y * n + x] = if !part { img[y * n + x] / hits[x] as f32 } else if each[y * n + x] > 0 { img[y * n + x] / each[y * n + x] as f32 } else { f32::NAN }; } from = x; }
             else { for y in 0..f.samples { img[y * n + x] = img[y * n + from]; } }
         }
+        // 0 says that nothing was recorded there, and 1 is the weakest echo.
         let k = 255.0 / 32768f32.ln();
-        Ok(img.iter().map(|v| (v.ln_1p() * k + 0.5) as u8).collect())
+        let mut o: Vec<u8> = img.iter().map(|v| if v.is_nan() { 0 } else { ((v.ln_1p() * k + 0.5) as u8).max(1) }).collect();
+        for x in (0..n).filter(|x| hits[*x] == 0) {
+            let m = ((x as f64 + 0.5) / n as f64 * (b - a) + a) * total;
+            if holes.iter().any(|h| m > h.0 && m < h.1) { for y in 0..f.samples { o[y * n + x] = 0; } }
+        }
+        Ok(o)
     })
 }
 
@@ -113,7 +111,8 @@ fn filters(v: &[f64]) -> Filters {
     })
 }
 /// How much deeper each line lies than the rest, m, as f64. Takes the number of lines, the length in bytes of each one's
-/// trace, then the traces. Two more numbers follow: the middle gap where lines cross, before and after.
+/// trace, then the traces. NaN is a line that meets too few others.
+/// Three more numbers follow: the middle gap where lines cross, before and after, and how many groups of lines never cross.
 #[no_mangle] pub unsafe extern "C" fn shifts(p: *mut u8, n: usize) -> u32 {
     let b = take(p, n);
     run(|_| {
@@ -128,9 +127,14 @@ fn filters(v: &[f64]) -> Filters {
         }
         let m = bed::meetings(&lines);
         let mut o = bed::shifts(&m, n);
+        // Judged on the same meetings before and after.
+        let m = bed::agreeing(&m, &o);
         let mid = |s: &[f64]| bed::gaps(&m, s).map_or(f64::NAN, |g| g.0);
         let (was, now) = (mid(&vec![0.0; n]), mid(&o));
-        o.extend([was, now]);
+        // Lines that meet too few others stay where they are, and say so.
+        let group = bed::groups(&m, n);
+        for (s, g) in o.iter_mut().zip(&group) { if *g == 0 && *s == 0.0 { *s = f64::NAN; } }
+        o.extend([was, now, group.into_iter().max().unwrap_or(0) as f64]);
         Ok(bytes(&o, f64::to_le_bytes))
     })
 }
@@ -141,7 +145,7 @@ fn filters(v: &[f64]) -> Filters {
         let (f, b) = (s.file.as_ref().ok_or("no file is open")?, s.build.as_mut().ok_or("no volume has been started")?);
         let mut t = raw::track(f);
         if !f.corrected { raw::seat(&mut t, s.ahead, s.right); }
-        if b.touches(&t) { b.add_line(line, f, &t, &filters(&v).apply(f, hf != 0), lower); }
+        if b.touches(&t) { let (flt, share) = (filters(&v), b.spec.pick); b.add_line(line, f, &t, &flt.apply(f, hf != 0), &flt.bed(f, hf != 0, share), lower); }
         Ok(vec![])
     })
 }
@@ -174,12 +178,13 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
         Ok(vec![])
     })
 }
-/// Joins the strips handed over into the volume. Replies with its details as JSON.
-#[no_mangle] pub unsafe extern "C" fn grid_join(p: *mut u8, hf: u32, ranges: *mut u8, n: usize) -> u32 {
-    let (v, all) = (nums(p, 14), take(ranges, n));
+/// Joins the strips handed over into the volume. `more` is text that goes on the end of its note, such as how the lines were placed.
+/// Replies with its details as JSON.
+#[no_mangle] pub unsafe extern "C" fn grid_join(p: *mut u8, hf: u32, ranges: *mut u8, n: usize, more: *mut u8, long: usize) -> u32 {
+    let (v, all, more) = (nums(p, 14), take(ranges, n), String::from_utf8_lossy(&take(more, long)).into_owned());
     run(|s| {
         let (parts, spec) = (std::mem::take(&mut s.parts), s.build.take().ok_or("no volume has been started")?.spec);
-        let v = Volume::join(spec, parts, &Spread::read(&all)?, &format!("{} channel; filters: {}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
+        let v = Volume::join(spec, parts, &Spread::read(&all)?, &format!("{} channel; filters: {}{more}", if hf != 0 { "high" } else { "low" }, filters(&v).describe()))?;
         let j = v.info.clone().into_bytes();
         s.vol = Some(v);
         Ok(j)
@@ -190,13 +195,13 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
 #[no_mangle] pub unsafe extern "C" fn ascii_add(p: *mut u8, n: usize, first: u32, unit: f64) -> u32 {
     let b = take(p, n);
     run(|s| {
-        if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.tenths = false; s.files = 0; }
-        let (mut pts, k) = read_ascii(&String::from_utf8_lossy(&b))?;
+        if first != 0 { s.vol = None; s.at.clear(); s.pts.clear(); s.tracks.clear(); s.tenths = false; s.unsure = false; s.files = 0; }
+        let (mut pts, k, unsure) = read_ascii(&String::from_utf8_lossy(&b))?;
         let k = if unit > 0.0 { unit } else { k };
         drop(b);
         for q in &mut pts { q[2] *= k; }
         s.tracks.extend(tracks(&pts).into_iter().map(|t| (s.files, t)));
-        s.tenths |= k == 0.1; s.files += 1;
+        s.tenths |= k == 0.1; s.unsure |= unsure && unit <= 0.0; s.files += 1;
         if s.pts.is_empty() { s.pts = pts; } else { s.pts.extend(pts); }
         Ok(vec![])
     })
@@ -227,7 +232,7 @@ fn started(b: &mut Option<Builder>) -> Result<&mut Builder, String> { b.as_mut()
         drop(pts);
         let mut v = b.finish(if s.tenths { "ASCII export, depths read as decimetres" } else { "ASCII export, depths read as metres" })?;
         v.info.pop();
-        v.info += &format!(",\"unit\":{},\"asked\":{asked}}}", if s.tenths { 0.1 } else { 1.0 });
+        v.info += &format!(",\"unit\":{},\"unsure\":{},\"asked\":{asked}}}", if s.tenths { 0.1 } else { 1.0 }, s.unsure);
         if !s.tracks.is_empty() {
             let t: Vec<String> = s.tracks.iter().map(|(f, t)| format!("{{\"file\":{f},\"path\":[{}]}}", t.iter().map(|q| format!("[{:.2},{:.2}]", q[0], q[1])).collect::<Vec<_>>().join(","))).collect();
             v.info.pop();

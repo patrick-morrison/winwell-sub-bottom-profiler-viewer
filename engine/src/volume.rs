@@ -29,8 +29,10 @@ pub struct Builder {
     pub spec: Spec, nx: usize, ny: usize, nz: usize,
     /// Where each column's samples start in `sum`, in columns. Only columns with data take up memory.
     slot: Vec<u32>, sum: Vec<f32>, hits: Vec<u32>,
-    /// The bed each line picked in each column, with the line's number.
+    /// The bed each line found in each column, in metres below the top of the volume, with the line's number.
     beds: HashMap<usize, Vec<(u32, f32)>>,
+    /// Pings in a column that recorded only some of its boxes: from, to and how many. Most columns have none.
+    parts: HashMap<usize, Vec<(u32, u32, u32)>>,
     pub lines: usize, pub pings: usize,
 }
 
@@ -42,7 +44,6 @@ pub struct Volume { pub spec: Spec, pub nx: usize, pub ny: usize, pub nz: usize,
     pub log: [f32; 2] }
 
 fn peak(v: &[f32]) -> f32 { v.iter().cloned().fold(0.0, f32::max) }
-fn middle(mut v: Vec<f32>) -> f32 { v.sort_by(f32::total_cmp); v.get(v.len() / 2).copied().unwrap_or(0.0) }
 /// First return that counts as the bed. `usual` is the usual peak nearby: without it, a buried
 /// object that echoes louder than the bed would be picked in its place.
 fn first_return(v: &[f32], usual: f32, share: f64) -> Option<usize> {
@@ -64,11 +65,13 @@ fn slots(cols: &[u32], n: usize) -> Vec<u32> { let mut s = vec![0; n]; for (i, c
 impl Builder {
     pub fn new(spec: Spec) -> Result<Self, String> {
         let a = spec.area;
+        if ![spec.cell, spec.dz, spec.reach, spec.from, spec.to].iter().chain(&a).all(|v| v.is_finite()) { return Err("the volume settings do not make sense".into()); }
+        if spec.reach > spec.cell * 50.0 { return Err(format!("gaps can be filled up to 50 boxes away, which is {} m here", spec.cell * 50.0)); }
         if !(spec.cell > 0.0 && spec.dz > 0.0 && spec.reach >= 0.0 && spec.to > spec.from && a[2] >= a[0] && a[3] >= a[1]) { return Err("the volume settings do not make sense".into()); }
         let (nx, ny) = (((a[2] - a[0]) / spec.cell).ceil() as usize + 1, ((a[3] - a[1]) / spec.cell).ceil() as usize + 1);
         let nz = ((spec.to - spec.from) / spec.dz).round().max(1.0) as usize;
         if nx as f64 * ny as f64 > 16e6 { return Err(format!("{nx} × {ny} voxels is too many. Use a smaller area or larger voxels")); }
-        Ok(Builder { nx, ny, nz, slot: vec![u32::MAX; nx * ny], sum: vec![], hits: vec![0; nx * ny], beds: HashMap::new(), lines: 0, pings: 0, spec })
+        Ok(Builder { nx, ny, nz, slot: vec![u32::MAX; nx * ny], sum: vec![], hits: vec![0; nx * ny], beds: HashMap::new(), parts: HashMap::new(), lines: 0, pings: 0, spec })
     }
     fn cell(&self, e: f64, n: f64) -> Option<usize> {
         let a = self.spec.area;
@@ -81,10 +84,22 @@ impl Builder {
         let s = self.slot[c] as usize * self.nz;
         s..s + self.nz
     }
+    /// Notes `n` pings in a column that recorded only from box `lo` up to box `hi`.
+    fn part(&mut self, c: usize, lo: u32, hi: u32, n: u32) {
+        let v = self.parts.entry(c).or_default();
+        match v.iter_mut().find(|q| (q.0, q.1) == (lo, hi)) { Some(q) => q.2 += n, None => v.push((lo, hi, n)) }
+    }
+    /// The boxes of a column that anything recorded.
+    fn heard(&self, c: usize) -> (usize, usize) {
+        let Some(v) = self.parts.get(&c) else { return (0, self.nz) };
+        if v.iter().map(|q| q.2).sum::<u32>() < self.hits[c] { return (0, self.nz); }
+        (v.iter().map(|q| q.0).min().unwrap() as usize, v.iter().map(|q| q.1).max().unwrap() as usize)
+    }
     pub fn touches(&self, track: &[[f64; 3]]) -> bool { track.iter().any(|q| self.cell(q[0], q[1]).is_some()) }
 
+    /// `bed` is the sample where the bed starts in each ping, from `Filters::bed`.
     /// `lower` is how much deeper this line lies than the rest, m. It is taken off.
-    pub fn add_line(&mut self, line: u32, f: &RawFile, track: &[[f64; 3]], strength: &[Vec<f32>], lower: f64) {
+    pub fn add_line(&mut self, line: u32, f: &RawFile, track: &[[f64; 3]], strength: &[Vec<f32>], bed: &[f32], lower: f64) {
         let (nz, s, dz) = (self.nz, self.spec.clone(), f.dz());
         let zero = f.zero + lower / dz;
         let spans: Vec<(usize, usize)> = (0..nz).map(|k| {
@@ -94,20 +109,28 @@ impl Builder {
             if b <= 0.0 { return (0, 0); }
             (a.max(0.0) as usize, (b as usize).max(a.max(0.0) as usize + 1))
         }).collect();
-        let mut cols = vec![];
-        for (q, e) in track.iter().zip(strength) {
+        // The boxes that were recorded at all. Recordings can start late, or end short of the others.
+        let boxes = |(top, end): (usize, usize)| {
+            let heard = |&(a, b): &(usize, usize)| b > a && a >= top && b <= end;
+            (spans.iter().position(heard).unwrap_or(nz), spans.iter().rposition(heard).map_or(0, |k| k + 1))
+        };
+        let (mut known, mut picks) = (((0, 0), boxes((0, 0))), HashMap::<usize, (f64, u32)>::new());
+        for (i, ((q, e), b)) in track.iter().zip(strength).zip(bed).enumerate() {
+            let own = f.pings.get(i).and_then(|p| p.own).unwrap_or((0, e.len()));
+            if own != known.0 { known = (own, boxes(own)); }
+            let (lo, hi) = known.1;
+            if lo >= hi { continue; }
             let Some(c) = self.cell(q[0], q[1]) else { continue };
             let col: Vec<f32> = spans.iter().map(|&(a, b)| if b > e.len() || b == 0 { 0.0 } else { e[a..b].iter().sum::<f32>() / (b - a) as f32 }).collect();
             let at = self.room(c);
             for (a, b) in self.sum[at].iter_mut().zip(&col) { *a += b; }
             self.hits[c] += 1;
+            if (lo, hi) != (0, nz) { self.part(c, lo as u32, hi as u32, 1); }
             self.pings += 1;
-            cols.push((c, col));
+            let p = picks.entry(c).or_default();
+            p.0 += (*b as f64 - zero) * dz - s.from; p.1 += 1;
         }
-        let usual = middle(cols.iter().map(|q| peak(&q.1)).collect());
-        let mut picks: HashMap<usize, (f32, u32)> = HashMap::new();
-        for (c, col) in cols { if let Some(k) = first_return(&col, usual, s.pick) { let p = picks.entry(c).or_default(); p.0 += k as f32; p.1 += 1; } }
-        for (c, (a, n)) in picks { self.beds.entry(c).or_default().push((line, a / n as f32 * s.dz as f32)); }
+        for (c, (a, n)) in picks { self.beds.entry(c).or_default().push((line, (a / n as f64) as f32)); }
         self.lines += 1;
     }
 
@@ -143,33 +166,37 @@ impl Builder {
     pub fn share(&self, a: usize, b: usize) -> Vec<u8> {
         let (nx, nz, m) = (self.nx, self.nz, self.margin());
         let cols: Vec<usize> = (a.saturating_sub(m) * nx..(b + m).min(self.ny) * nx).filter(|c| self.hits[*c] > 0).collect();
-        let mut beds: Vec<(usize, u32, f32)> = self.beds.iter().filter(|(c, _)| (a * nx..b * nx).contains(c)).flat_map(|(c, v)| v.iter().map(|q| (*c, q.0, q.1))).collect();
+        let mut beds: Vec<(usize, u32, f32)> = self.beds.iter().filter(|(c, _)| (a.saturating_sub(m) * nx..(b + m).min(self.ny) * nx).contains(c)).flat_map(|(c, v)| v.iter().map(|q| (*c, q.0, q.1))).collect();
         beds.sort_unstable_by_key(|q| (q.0, q.1));
         // The counts go with one strip only, so that they are added up once.
         let whole = a == 0;
-        let mut o = Vec::with_capacity(16 + cols.len() * (8 + nz * 4) + beds.len() * 12);
-        for v in [cols.len(), beds.len(), if whole { self.lines } else { 0 }, if whole { self.pings } else { 0 }] { o.extend((v as u32).to_le_bytes()); }
+        let mut parts: Vec<[u32; 4]> = cols.iter().filter_map(|c| self.parts.get(c).map(|v| v.iter().map(|q| [*c as u32, q.0, q.1, q.2]))).flatten().collect();
+        parts.sort_unstable();
+        let mut o = Vec::with_capacity(20 + cols.len() * (8 + nz * 4) + beds.len() * 12 + parts.len() * 16);
+        for v in [cols.len(), beds.len(), parts.len(), if whole { self.lines } else { 0 }, if whole { self.pings } else { 0 }] { o.extend((v as u32).to_le_bytes()); }
         for c in &cols { o.extend((*c as u32).to_le_bytes()); o.extend(self.hits[*c].to_le_bytes()); }
         for (c, l, v) in beds { o.extend((c as u32).to_le_bytes()); o.extend(l.to_le_bytes()); o.extend(v.to_le_bytes()); }
         for c in &cols { let s = self.slot[*c] as usize * nz; for v in &self.sum[s..s + nz] { o.extend(v.to_le_bytes()); } }
+        for v in parts.iter().flatten() { o.extend(v.to_le_bytes()); }
         o
     }
     /// Adds what another builder of the same volume shared.
     pub fn take(&mut self, b: &[u8]) -> Result<(), String> {
         let bad = || "a part of the volume did not arrive whole".to_string();
         let word = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-        if b.len() < 16 { return Err(bad()); }
-        let (n, m, nz) = (word(0) as usize, word(4) as usize, self.nz);
-        if b.len() != 16 + n * (8 + nz * 4) + m * 12 { return Err(bad()); }
-        self.lines += word(8) as usize; self.pings += word(12) as usize;
-        let (beds, sums) = (16 + n * 8, 16 + n * 8 + m * 12);
+        if b.len() < 20 { return Err(bad()); }
+        let (n, m, r, nz) = (word(0) as usize, word(4) as usize, word(8) as usize, self.nz);
+        if b.len() != 20 + n * (8 + nz * 4) + m * 12 + r * 16 { return Err(bad()); }
+        self.lines += word(12) as usize; self.pings += word(16) as usize;
+        let (beds, sums) = (20 + n * 8, 20 + n * 8 + m * 12);
         for i in 0..n {
-            let c = word(16 + i * 8) as usize;
+            let c = word(20 + i * 8) as usize;
             if c >= self.hits.len() { return Err(bad()); }
-            self.hits[c] += word(20 + i * 8);
+            self.hits[c] += word(24 + i * 8);
             let at = self.room(c);
             for (v, q) in self.sum[at].iter_mut().zip(b[sums + i * nz * 4..][..nz * 4].chunks_exact(4)) { *v += f32::from_le_bytes([q[0], q[1], q[2], q[3]]); }
         }
+        for i in 0..r { let p = sums + n * nz * 4 + i * 16; self.part(word(p) as usize, word(p + 4), word(p + 8), word(p + 12)); }
         for i in 0..m { let p = beds + i * 12; self.beds.entry(word(p) as usize).or_default().push((word(p + 4), f32::from_bits(word(p + 8)))); }
         Ok(())
     }
@@ -177,7 +204,15 @@ impl Builder {
     pub fn settle(&mut self) {
         for (c, h) in self.hits.iter().enumerate() { if *h > 1 {
             let s = self.slot[c] as usize * self.nz;
-            for v in &mut self.sum[s..s + self.nz] { *v /= *h as f32; }
+            let col = &mut self.sum[s..s + self.nz];
+            match self.parts.get(&c) {
+                None => for v in col { *v /= *h as f32; },
+                // Each box is shared out among the pings that were recording at its depth.
+                Some(p) => {
+                    let all = h - p.iter().map(|q| q.2).sum::<u32>();
+                    for (k, v) in col.iter_mut().enumerate() { *v /= (all + p.iter().filter(|q| (q.0..q.1).contains(&(k as u32))).map(|q| q.2).sum::<u32>()).max(1) as f32; }
+                }
+            }
         } }
     }
     /// The range of strengths in some rows, from surveyed cells only.
@@ -213,7 +248,7 @@ impl Builder {
         let cols: Vec<u32> = (0..within.len()).filter(|c| within[*c]).map(|c| (c + a * nx) as u32).collect();
         if cols.len() as f64 * nz as f64 > 400e6 { return Err("the survey is too large for voxels this small".into()); }
         let (mut vox, mut first) = (vec![0u8; cols.len() * nz], vec![u32::MAX; cols.len()]);
-        let (mut col, scale) = (vec![0f32; nz], 254.0 / (hi - lo));
+        let (mut col, mut short, scale) = (vec![0f32; nz], vec![], 254.0 / (hi - lo));
         for (q, o) in cols.iter().map(|c| *c as usize).enumerate() {
             let (x, y) = (o % nx, o / nx);
             let near: Vec<(usize, f64)> = ring.iter().filter_map(|&(dx, dy, d)| {
@@ -226,16 +261,25 @@ impl Builder {
             // Narrow where data are dense, wider only where the nearest line is far away.
             let sig = (close * 0.7).max(s.cell * 0.8);
             col.fill(0.0);
-            let mut sum = 0f32;
-            for (c, d) in near {
+            // Boxes that a neighbour never recorded take nothing from it.
+            let (mut sum, mut low, mut by) = (0f32, 0f32, 0f32);
+            short.clear();
+            for &(c, d) in &near {
+                // Across a gap this makes the bed a straight ramp from one line to the next.
+                let w = if close > s.cell * 1.5 { (1.0 / (d * d)) as f32 } else { (-0.5 * (d / sig).powi(2)).exp() as f32 };
+                if w > 1e-3 { if let Some(v) = self.beds.get(&c) { by += w; low += w * v.iter().map(|q| q.1).sum::<f32>() / v.len() as f32; } }
                 let g = ((-0.5 * (d / sig).powi(2)).exp() * (self.hits[c] as f64).sqrt().min(4.0)) as f32;
                 if g < 1e-3 { continue; }
                 sum += g;
                 for (a, b) in col.iter_mut().zip(&self.sum[at(c)]) { *a += b * g; }
+                let (lo, hi) = self.heard(c);
+                if (lo, hi) != (0, nz) { if short.is_empty() { short.resize(nz, 0f32); } for v in &mut short[..lo] { *v += g; } for v in &mut short[hi..] { *v += g; } }
             }
             if sum <= 0.0 { continue; }
-            for v in &mut col { *v /= sum; }
-            if let Some(k) = first_return(&col, usual, s.pick) { first[q] = k as u32; }
+            if short.is_empty() { for v in &mut col { *v /= sum; } } else { for (v, q) in col.iter_mut().zip(&short) { let w = sum - q; *v = if w > sum * 1e-4 { *v / w } else { 0.0 }; } }
+            // Lines bring their own bed. Points from an export have none, so it is looked for here.
+            let k = if self.beds.is_empty() { first_return(&col, usual, s.pick) } else { (by > 0.0).then(|| (low / by / s.dz as f32).round()).filter(|k| *k >= 0.0 && *k < nz as f32).map(|k| k as usize) };
+            if let Some(k) = k { first[q] = k as u32; }
             for (a, v) in vox[q * nz..(q + 1) * nz].iter_mut().zip(&col) { *a = 1 + ((v.max(1.0).ln() - lo) * scale).clamp(0.0, 254.0) as u8; }
         }
         Ok(Part { cols, first, vox })
@@ -583,9 +627,10 @@ impl Volume {
     }
 }
 
-/// ASCII exports: X Y Z M per line. Returns the points and the factor that turns Z into metres.
-/// The 2025 exports step 0.1 or 0.11 because they are in decimetres.
-pub fn read_ascii(t: &str) -> Result<(Vec<[f64; 4]>, f64), String> {
+/// ASCII exports: X Y Z M per line. Returns the points, the factor that turns Z into metres, and whether that is unsure.
+/// Exports from 2025 step 0.1 or 0.11 because they are in decimetres. A grid in metres with boxes 10 cm deep steps the same.
+/// One less than half a metre deep in all would be no survey, so that one is in metres. Any other could be either.
+pub fn read_ascii(t: &str) -> Result<(Vec<[f64; 4]>, f64, bool), String> {
     let p: Vec<[f64; 4]> = t.lines().filter_map(|l| {
         let mut v = l.split([' ', ',', '\t', ';']).filter(|s| !s.is_empty()).map(|s| s.trim().parse::<f64>().ok());
         Some([v.next()??, v.next()??, v.next()??, v.next()??])
@@ -596,7 +641,9 @@ pub fn read_ascii(t: &str) -> Result<(Vec<[f64; 4]>, f64), String> {
     let mut d: Vec<i64> = z.windows(2).map(|w| w[1] - w[0]).collect();
     d.sort_unstable();
     let step = d.get(d.len() / 2).copied().unwrap_or(0);
-    Ok((p, if (90..=125).contains(&step) { 0.1 } else { 1.0 }))
+    let either = (90..=125).contains(&step);
+    let tenths = either && z[z.len() - 1] - z[0] >= 5000;
+    Ok((p, if tenths { 0.1 } else { 1.0 }, tenths))
 }
 
 /// Some exports are not grids but the pings of survey lines, one after another. Returns the path of
@@ -637,7 +684,7 @@ mod tests {
             (f, t, e)
         };
         let lines: Vec<_> = (0..6).map(line).collect();
-        let add = |b: &mut Builder, n: usize| b.add_line(n as u32, &lines[n].0, &lines[n].1, &lines[n].2, 0.0);
+        let add = |b: &mut Builder, n: usize| b.add_line(n as u32, &lines[n].0, &lines[n].1, &lines[n].2, &[151.0 + n as f32; 60], 0.0);
         let mut b = Builder::new(spec()).unwrap();
         for n in 0..6 { add(&mut b, n); }
         let whole = b.finish("x").unwrap();
@@ -652,7 +699,40 @@ mod tests {
         assert!(v.info == whole.info && v.cols == whole.cols && v.bed == whole.bed, "{} {}", v.info, whole.info);
         assert!(v.info.contains("\"lines\":6,\"pings\":") && !v.info.contains("null"), "{}", v.info);
         assert!(v.vox.iter().zip(&whole.vox).all(|(a, b)| a.abs_diff(*b) < 2));
-        assert!(Builder::new(spec()).unwrap().take(&[0; 20]).is_err());
+        assert!(Builder::new(spec()).unwrap().take(&[0; 24]).is_err());
+    }
+    /// A line that stopped recording at 2 m says nothing about what lies below, whether it is the same column or the next.
+    #[test]
+    fn what_was_never_recorded_is_not_taken_for_silence() {
+        let f = RawFile { samples: 300, sample_rate: 75_000.0, sound_speed: 1500.0, lf_hz: 10_000, ..Default::default() };
+        let t = |n: f64| -> Vec<[f64; 3]> { (0..41).map(|i| [i as f64 * 0.1, n, 0.0]).collect() };
+        let e = |long: usize| vec![(0..long).map(|k| if (150..156).contains(&k) { 9000.0 } else if k >= 200 { 1000.0 } else { 50.0 }).collect::<Vec<f32>>(); 41];
+        let build = |short: bool| {
+            let mut b = Builder::new(spec()).unwrap();
+            b.add_line(0, &f, &t(1.0), &e(300), &[150.0; 41], 0.0);
+            if short { for n in 1..4 { b.add_line(n, &RawFile { samples: 200, ..f.clone() }, &t(1.0), &e(200), &[150.0; 41], 0.0); } b.add_line(4, &RawFile { samples: 200, ..f.clone() }, &t(1.1), &e(200), &[150.0; 41], 0.0); }
+            // And the same by way of strips, as the page does it.
+            let mut s = Builder::new(spec()).unwrap(); s.take(&b.share(0, b.ny)).unwrap(); let (v, w) = (b.finish("x").unwrap(), s.finish("x").unwrap()); assert!(v.vox == w.vox); v
+        };
+        let (one, all) = (build(false), build(true));
+        let deep = |v: &Volume, row: usize| v.vox[v.slot[row * v.nx + 20] as usize * v.nz..][..v.nz][60..90].iter().map(|q| *q as f64).sum::<f64>() / 30.0;
+        assert!((deep(&one, 10) - deep(&all, 10)).abs() < 2.0, "{} {}", deep(&one, 10), deep(&all, 10));
+        assert!((deep(&one, 10) - deep(&all, 11)).abs() < 2.0, "{} {}", deep(&one, 10), deep(&all, 11));
+    }
+    /// Two lines 1 m apart along a slope of 20%, with a layer 1 m down that is twice as strong as the bed.
+    #[test]
+    fn the_bed_follows_a_slope_and_no_filter_moves_it() {
+        let file = |n: usize| { let bed = 150 + n * 20; (bed, RawFile { samples: 400, sample_rate: 75_000.0, sound_speed: 1500.0, lf_hz: 10_000, start: 1.0, zero: 0.0,
+            pings: (0..60).map(|_| crate::raw::Ping { lf: (0..400).map(|k| { let on = |a: usize, v: f32| if k >= a && k < a + 30 { v } else { 0.0 }; ((on(bed, 8000.0) + on(bed + 100, 16_000.0)) * (k as f32 * std::f32::consts::TAU * 10_000.0 / 75_000.0).sin()) as i16 }).collect(), ..Default::default() }).collect(), ..Default::default() }) };
+        let build = |flt: crate::filter::Filters| {
+            let mut b = Builder::new(Spec { reach: 1.0, from: 0.5, to: 3.5, ..spec() }).unwrap();
+            for n in 0..2 { let (_, f) = file(n); let t: Vec<[f64; 3]> = (0..60).map(|i| [i as f64 * 0.06, 1.0 + n as f64, 0.0]).collect(); b.add_line(n as u32, &f, &t, &flt.apply(&f, false), &flt.bed(&f, false, PICK), 0.0); }
+            b.finish("x").unwrap()
+        };
+        let plain = build(Default::default());
+        let at = |v: &Volume, row: usize| 0.5 + v.bed[row * v.nx + 20] as f64 * 0.02;
+        for row in 10..=20 { let want = 1.5 + (row - 10) as f64 * 0.02; assert!((at(&plain, row) - want).abs() < 0.05, "{row}: {} {want}", at(&plain, row)); }
+        assert!(build(crate::filter::Filters { gain: 20.0, ..Default::default() }).bed == plain.bed);
     }
     /// Bed at 1.5 m; a buried 1 m cube centred on (2, 1.5) at 2.0 to 2.5 m; one lone speck.
     fn scene() -> Volume {
@@ -807,6 +887,9 @@ mod tests {
         let row = |k: f64, s: f64| format!("392480.1 6453938.9 -{:.2} 1471", 10.0 + k * s);
         let t = |s: f64| (0..50).map(|k| row(k as f64, s)).collect::<Vec<_>>().join("\n");
         assert_eq!(read_ascii(&format!("X Y Z M\n{}", t(0.107))).unwrap().1, 0.1);
-        assert_eq!(read_ascii(&t(0.03)).unwrap().1, 1.0);
+        let (_, k, unsure) = read_ascii(&t(0.03)).unwrap(); assert!(k == 1.0 && !unsure);
+        // Steps of 0.1 could be either, which is said. Three metres of them are not three tenths of a metre of survey.
+        assert!(read_ascii(&(0..90).map(|k| row(k as f64, 0.1)).collect::<Vec<_>>().join("\n")).unwrap().2);
+        let (_, k, unsure) = read_ascii(&(0..30).map(|k| row(k as f64, 0.1)).collect::<Vec<_>>().join("\n")).unwrap(); assert!(k == 1.0 && !unsure);
     }
 }

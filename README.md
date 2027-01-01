@@ -1,6 +1,6 @@
 # Winwell sub-bottom profiling viewer
 
-View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 3D. There is nothing to install, and your files stay on your computer.
+View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 3D. There is nothing to install, and your files stay on your computer. The satellite picture comes from Esri, which can see the area you are looking at.
 
 **[Open the viewer](https://patrick-morrison.github.io/winwell-sub-bottom-profiler-viewer/)**
 
@@ -24,6 +24,7 @@ View Innomar sub-bottom profiler surveys in the browser, as sections, a map and 
 | Innomar `.raw` | Sections, map and 3D |
 | Innomar ASCII `.txt` (`X Y Z strength`) | The same. Sections are cut from the grid, and **Draw section** cuts your own |
 | Multibeam text (`X Y Z`, same grid as your lines) | The riverbed on the map, sections and 3D |
+| `.sbpv` and `.sbpk`, made by the [engine](engine/README.md) | A finished 3D, and `.raw` files packed smaller |
 | Workspace, labels or figures saved from here | Your work back, once you add the survey files it lists |
 
 ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 50 S (Perth).
@@ -34,7 +35,7 @@ ASCII files don't give their UTM zone, so set **Zone** on the map. It starts at 
 
 **[What each step does, and where it came from](docs/processing.md)** has a sentence and an equation for each.
 
-Start with a **Preset**. **Four Barges** follows the settings in the project report. **James Matthews** comes close to the original ISE grid of that wreck.
+Start with a **Preset**. **Light clean-up** comes close to the original ISE grid of the James Matthews. **Sharpened** follows the Four Barges report. It is for finding the edges of layers, so turn it off to measure how thick one is.
 
 - **Line depths**, under **Depth**, moves each line so the bed agrees where lines cross. Use it to take out the tide. The example has it on.
 - **More filters** has water noise, repeat echoes of the bed, swell and gain. They are off to begin with. Turn on one at a time and compare.
@@ -62,7 +63,7 @@ Press **Figure** to make a picture of the map, a section, both together or the 3
 
 ![The figure window, with a map and section ready to export](docs/figure.jpg)
 
-**Save figure** keeps it in the workspace. **Export PNG** downloads it. The PNG also holds its settings, line name, labels and map position, so you can drop it back in and keep editing. Untick **Keep settings in the PNG** to leave them out.
+**Save figure** keeps it in the workspace. **Export PNG** downloads it, and **Copy caption** gives you the words to go under it, with every setting used. The PNG also holds its settings, line name, labels and map position, so you can drop it back in and keep editing. Untick **Keep settings in the PNG** to leave them out.
 
 ## On a phone
 

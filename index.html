@@ -7,17 +7,17 @@
 <meta name="description" content="Open Innomar .raw sub-bottom profiler files in the browser: sections, map and 3D.">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=f618508a">
-<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=f618508a","./tags.js":"./tags.js?v=f618508a","./figure.js":"./figure.js?v=f618508a","./site3d.js":"./site3d.js?v=f618508a","./cuts.js":"./cuts.js?v=f618508a","./methods.js":"./methods.js?v=f618508a","./save.js":"./save.js?v=f618508a","./labels.js":"./labels.js?v=f618508a","./photo.js":"./photo.js?v=f618508a","./phone.js":"./phone.js?v=f618508a","./palettes.js":"./palettes.js?v=f618508a"}}</script>
-<link rel="modulepreload" href="figure.js?v=f618508a">
-<link rel="modulepreload" href="palettes.js?v=f618508a">
-<link rel="modulepreload" href="cuts.js?v=f618508a">
-<link rel="modulepreload" href="methods.js?v=f618508a">
-<link rel="modulepreload" href="save.js?v=f618508a">
-<link rel="modulepreload" href="labels.js?v=f618508a">
-<link rel="modulepreload" href="photo.js?v=f618508a">
-<link rel="modulepreload" href="phone.js?v=f618508a">
-<script type="module" src="app.js?v=f618508a"></script>
+<link rel="stylesheet" href="style.css?v=a1b4e825">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/examples/jsm/":"./vendor/three/jsm/","./headset.js":"./headset.js?v=a1b4e825","./tags.js":"./tags.js?v=a1b4e825","./figure.js":"./figure.js?v=a1b4e825","./site3d.js":"./site3d.js?v=a1b4e825","./cuts.js":"./cuts.js?v=a1b4e825","./methods.js":"./methods.js?v=a1b4e825","./save.js":"./save.js?v=a1b4e825","./labels.js":"./labels.js?v=a1b4e825","./photo.js":"./photo.js?v=a1b4e825","./phone.js":"./phone.js?v=a1b4e825","./palettes.js":"./palettes.js?v=a1b4e825"}}</script>
+<link rel="modulepreload" href="figure.js?v=a1b4e825">
+<link rel="modulepreload" href="palettes.js?v=a1b4e825">
+<link rel="modulepreload" href="cuts.js?v=a1b4e825">
+<link rel="modulepreload" href="methods.js?v=a1b4e825">
+<link rel="modulepreload" href="save.js?v=a1b4e825">
+<link rel="modulepreload" href="labels.js?v=a1b4e825">
+<link rel="modulepreload" href="photo.js?v=a1b4e825">
+<link rel="modulepreload" href="phone.js?v=a1b4e825">
+<script type="module" src="app.js?v=a1b4e825"></script>
 <script>
 // Phones, either way up, get their own layout.
 window.PHONE = '(max-width:760px), (max-height:480px) and (pointer:coarse)';
@@ -47,7 +47,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <h1>Winwell sub-bottom profiling viewer</h1>
   <p class="lead"><span class="wide">Drop in</span><span class="thin">Open</span> Innomar .raw or .txt files.</p>
   <p>Raw files give you a section for every line, a map and a 3D view. For ASCII exports, the sections are cut from the volume.</p>
-  <p>Got multibeam? <span class="wide">Drop it in too</span><span class="thin">Choose it too</span>, or press Add multibeam later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
+  <p>Got multibeam? <span class="wide">Drop it in too</span><span class="thin">Choose it too</span>, now or later. It needs to be a text file with east, north and height on each row, on the same grid as your lines.</p>
   <p>Files stay on your <span class="wide">computer</span><span class="thin">phone</span>. New here? <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer#readme" target="_blank" rel="noopener">Read the guide</a>.</p>
   <label class="button big"><input id="files2" type="file" multiple accept=".json,.sbproj,.raw,.sbpk,.txt,.xyz,.pts,.asc,.csv,.sbpv,.geojson,.png">Choose files</label>
   <label class="button big plain" title="A .json file saved from here, with your labels, measurements, figures and settings"><input id="loadwork2" type="file" multiple accept=".json,.sbproj">Load workspace</label>
@@ -74,10 +74,9 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <div class="tools" id="maptools">
       <button id="m-measure" aria-pressed="false">Measure</button>
       <button id="m-cut" class="cutonly" aria-pressed="false" title="Drag across the map to cut a section there">Draw section</button>
-      <label class="button" id="addsea" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile" accept=".txt,.xyz,.asc,.csv,.pts"></label>
       <label id="seabox" hidden><input type="checkbox" id="m-sea" checked> Multibeam</label>
       <label id="namebox" title="The labels you put on the sections. Click one to go to its line." hidden><input type="checkbox" id="m-labels" checked> Labels</label>
-      <label id="slicebox" hidden>Buried layer <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
+      <label id="slicebox" title="How strong the echoes are at this depth below the bed" hidden>Echoes below bed <input id="slice" type="range" min="0" max="2" step="0.05" value="0"><output id="sliceout"></output></label>
       <label class="cutonly" id="zonebox" title="The UTM zone of your eastings and northings. The file does not say.">Zone <select id="zone"></select></label>
     </div>
   </section>
@@ -85,17 +84,18 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
     <div class="tools">
       <div class="group" role="group" aria-label="Tool"><button data-tool="zoom" aria-pressed="false" title="Drag a box to zoom in, then drag the profile to move along it. Double-click for the full line.">Zoom</button><button data-tool="measure" aria-pressed="false" title="Drag to measure, then drag either end to adjust it. Press Keep to save it.">Measure</button><button data-tool="label" aria-pressed="false" title="Click to add a label. Or right-click anywhere on the profile.">Label</button></div>
       <label>Depth <input id="from" type="number" step="0.5" min="0"> to <input id="to" type="number" step="0.5" min="0"> m</label>
-      <label title="Keeps the same scale along and down, so shapes are true"><input type="checkbox" id="l-even"> 1:1</label>
       <label class="weak" title="The same setting as in 3D">Hide weak <input id="floor" disabled type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
       <details id="filters"><summary class="button">Settings</summary><div class="pop">
         <label>Brightness <input id="gain" type="range" min="-1.5" max="1.5" step="0.05" value="0"></label>
         <label>Palette <select id="palette"><option value="report">As in the report</option><option value="report15">Report, 15 colours</option><option value="grey">Greyscale</option><option value="magma">Magma</option></select></label>
         <label id="sealine" hidden><input type="checkbox" id="l-sea" checked> Multibeam riverbed</label>
+        <label title="Labels and measurements from other lines and the 3D that lie within 1 m of this line. They are drawn dashed."><input type="checkbox" id="l-near" checked> Labels from nearby lines</label>
+        <label title="Keeps the same scale along and down, so shapes are true"><input type="checkbox" id="l-even"> Same scale both ways (1:1)</label>
+        <button id="clear" disabled title="Removes every label and measurement on this line. You can undo it.">Clear this line's labels</button>
       </div></details>
       <button id="full" disabled title="Shows the whole line again. Or double-click the profile.">Full line</button>
-      <button id="clear" disabled title="Removes every label and measurement on this line">Clear marks</button>
     </div>
-    <div id="secbox"><canvas id="sec"></canvas><div id="box"></div><div id="tip"></div><div id="keep" hidden><button id="k-keep" title="Keeps this measurement on the line">Keep</button><button id="k-drop" title="Remove it (Esc)" aria-label="Remove measurement">×</button></div></div>
+    <div id="secbox"><canvas id="sec"></canvas><div id="box"></div><div id="tip"></div><div id="undo" role="status" hidden><span></span><button></button></div><div id="keep" hidden><button id="k-keep" title="Keeps this measurement on the line">Keep</button><button id="k-drop" title="Remove it (Esc)" aria-label="Remove measurement">×</button></div></div>
   </section>
   <div class="grip" id="grip-side" title="Drag to resize. Double-click to reset."></div><div class="grip" id="grip-map" title="Drag to resize. Double-click to reset."></div>
 </main>
@@ -105,15 +105,15 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
   <div id="busy" role="status" hidden><i></i><span></span></div>
   <div id="bar">
     <fieldset><legend>Show</legend>
-      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label><input type="checkbox" id="s-surface"><span>Surfaces</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label><label id="s-photobox" title="Satellite photo at 0 m, half as wide again as the site" hidden><input type="checkbox" id="s-photo"><span>Satellite</span></label><label id="s-namebox" title="The labels you put on the sections. Click one to go to its line." hidden><input type="checkbox" id="s-labels" checked><span>Labels</span></label>
+      <label><input type="checkbox" id="s-points" checked><span>Volume</span></label><label title="A skin around everything stronger than Hide weak"><input type="checkbox" id="s-surface"><span>Outline</span></label><label><input type="checkbox" id="s-bed"><span>Bed</span></label><label id="s-fencebox" hidden><input type="checkbox" id="s-fence"><span>Line</span></label><label id="s-seabox" hidden><input type="checkbox" id="s-sea"><span>Multibeam</span></label><label id="s-photobox" title="Satellite photo at 0 m, half as wide again as the site" hidden><input type="checkbox" id="s-photo"><span>Satellite</span></label><label id="s-namebox" title="The labels you put on the sections. Click one to go to its line." hidden><input type="checkbox" id="s-labels" checked><span>Labels</span></label>
     </fieldset>
     <div class="quick" id="m-quick" hidden><select id="m-shape" aria-label="Multibeam style"><option value="surface">Surface</option><option value="points">Points</option></select><select id="m-palette" aria-label="Multibeam colour"><option value="grey">Greyscale</option><option value="viridis">Viridis</option><option value="redblue">Blue to red</option><option value="rainbow">Rainbow</option><option value="magma">Magma</option></select></div>
-    <label class="button" id="addsea3" title="A text file with east, north and height in metres on each row, on the same grid as your lines">Add multibeam<input type="file" id="seafile3" accept=".txt,.xyz,.asc,.csv,.pts"></label>
     <label class="quick">Hide weak <input id="v-level" type="range" min="0.0078" max="0.98" step="0.005"><output></output></label>
     <details id="settings"><summary class="button">Settings</summary><div class="pop">
-      <label>From <input id="v-top" type="range" min="-1" max="3" step="0.05" value="-1"><output></output></label>
+      <p class="note">Depths shown, below the bed</p>
+      <label title="Minus is above the bed">From <input id="v-top" type="range" min="-1" max="3" step="0.05" value="-1"><output></output></label>
       <label>To <input id="v-bottom" type="range" min="0.1" max="4" step="0.05" value="2"><output></output></label>
-      <label>Specks <input id="v-speck" type="range" min="0" max="12" step="1" value="5"><output></output></label>
+      <label title="Leaves out loose groups of boxes smaller than this">Hide specks <input id="v-speck" type="range" min="0" max="12" step="1" value="5"><output></output></label>
       <label>Stretch <input id="v-stretch" type="range" min="1" max="10" step="0.5" value="3"><output></output></label>
       <label>Point size <input id="v-size" type="range" min="0.2" max="4" step="0.1" value="1"><output></output></label>
       <label>Opacity <input id="v-opacity" type="range" min="0.05" max="1" step="0.05" value="0.4"><output></output></label>
@@ -122,7 +122,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
       <button id="c-fit" title="Spreads the palette over the points on screen">Fit colours to view</button>
       <div id="m-more" hidden><hr>
         <label>Multibeam <input id="m-opacity" type="range" min="0.1" max="1" step="0.05" value="0.75"><output></output></label>
-        <label>Raise <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
+        <label title="Moves the multibeam up or down in the 3D">Move up <input id="m-nudge" type="range" min="-1" max="1" step="0.05" value="0"><output></output></label>
       </div>
       <div id="g-more" hidden><hr>
         <label>Satellite <input id="g-opacity" type="range" min="0.1" max="1" step="0.05" value="0.6"><output></output></label>
@@ -142,7 +142,7 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
 <section id="how" aria-label="Processing" hidden>
   <div class="row"><h2>Processing</h2><button id="how-close" aria-label="Close processing">×</button></div>
   <form>
-    <label id="way" title="Sets the filters below. James Matthews and Four Barges set the voxels and stretch too.">Preset <select id="f-way"><option value="none">Unprocessed</option><option value="matthews">James Matthews</option><option value="report">Four Barges</option><option value="own" disabled>Your own</option></select></label>
+    <label id="way" title="Light clean-up came closest to the original ISE grid of the James Matthews. Sharpened follows the Four Barges report, and is for finding the edges of layers. Both set the box size and stretch too.">Preset <select id="f-way"><option value="none">Unprocessed</option><option value="matthews">Light clean-up, as for the James Matthews</option><option value="report">Sharpened, as in the Four Barges report</option><option value="own" disabled>Your own</option></select></label>
     <ol></ol>
     <div class="row" id="how-again"><button type="button" id="how-reset" title="The settings the files opened with">Reset</button></div>
     <p>Changes apply straight away, to the lines and the 3D. Steps with no reference are this viewer's own. Check results against Innomar's ISE. <a href="https://github.com/patrick-morrison/winwell-sub-bottom-profiler-viewer/blob/main/docs/processing.md" target="_blank" rel="noopener">What each step does</a></p>
@@ -158,31 +158,32 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
         <label title="The middle value of this many pings">Median pings <input type="range" id="f-median" min="1" max="9" step="2" value="1"><output></output></label>
         <label title="The average of this many pings">Average pings <input type="range" id="f-stack" min="1" max="15" step="2" value="1"><output></output></label>
         <label title="Takes away this many times each ping's own noise">Remove noise <input type="range" id="f-noise" min="0" max="4" step="0.25" value="0"><output></output></label>
-        <label title="Sets echoes weaker than this to zero. Hide weak cannot bring those back.">Zero under <input type="range" id="f-cut" min="0" max="20" step="1" value="0"><output></output></label>
+        <label title="Sets echoes weaker than this to zero. Hide weak cannot bring those back.">Remove under <input type="range" id="f-cut" min="0" max="20" step="1" value="0"><output></output></label>
         <label class="tick" title="Shows only where the echo gets stronger going down, like Algo 1P in Innomar's ISE"><input type="checkbox" id="f-rise"> Sharpen layers</label>
         <details id="more-f"><summary>More filters</summary><div>
           <label title="Takes away this many times the average level of the water above the bed">Water noise <input type="range" id="f-water" min="0" max="3" step="0.25" value="0"><output></output></label>
           <label title="Takes this share off the bed's own repeat, which shows at about twice its depth">Bed repeats <input type="range" id="f-multi" min="0" max="100" step="10" value="0"><output></output></label>
           <label title="Takes out up and down movement quicker than about this many seconds. It flattens real humps that short as well.">Swell <input type="range" id="f-swell" min="0" max="5" step="0.5" value="0"><output></output></label>
-          <label title="Strengthens echoes by this much for every metre below the bed. It strengthens noise as well.">Gain a metre <input type="range" id="f-gain" min="0" max="20" step="1" value="0"><output></output></label>
+          <label title="Strengthens echoes by this much for every metre below the bed. It strengthens noise as well.">Gain per metre <input type="range" id="f-gain" min="0" max="20" step="1" value="0"><output></output></label>
           <label title="Brings weak and strong depths to about the same strength, over this distance">Even out <input type="range" id="f-agc" min="0" max="3" step="0.25" value="0"><output></output></label>
         </div></details>
       </div>
       <div id="p-volume">
         <label>Area <select id="b-area"><option value="all">All lines</option><option value="map">Map view</option></select></label>
-        <label>Voxels <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.15">15 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
+        <label>Box size <select id="b-cell"><option value="0.05">5 cm</option><option value="0.1" selected>10 cm</option><option value="0.15">15 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option></select></label>
         <label>Fill gaps <select id="b-reach"><option value="0.3">30 cm</option><option value="0.6" selected>60 cm</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
       </div>
-      <div id="p-pick"><label>Threshold <span><input data-tune="pick" type="number" min="5" max="95" step="1"> %</span></label></div>
+      <div id="p-pick"><label title="The first echo this strong, as a share of the usual peak, is taken as the bed">Bed pick <span><input data-tune="pick" type="number" min="5" max="95" step="1"> %</span></label></div>
       <div id="p-unit"><label>Units <select data-tune="unit"><option value="0">Judge from spacing</option><option value="1">Metres</option><option value="0.1">Decimetres</option></select></label></div>
-      <div id="p-cell"><label>Voxels <select data-tune="cell"><option value="0">As exported</option><option value="0.1">10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option><option value="1">1 m</option></select></label></div>
+      <div id="p-cell"><label>Box size <select data-tune="cell"><option value="0">As exported</option><option value="0.1">10 cm</option><option value="0.2">20 cm</option><option value="0.5">50 cm</option><option value="1">1 m</option></select></label></div>
     </div>
   </form>
 </section>
 <div id="menu" role="dialog" aria-label="At this point" hidden>
+  <p id="m-who" hidden></p>
   <form id="m-form" hidden><input id="m-text" aria-label="Text" maxlength="200" autocomplete="off"><button id="m-ok">Add</button></form>
-  <button id="m-add">Add a label</button><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-point" title="Then click where the label should point. Or drag its dot.">Move point</button><button id="m-remove">Remove</button>
-  <div id="m-place"><p id="m-deep"></p><button id="m-copyll" title="Copies decimal degrees, WGS84, with depth"><span id="m-ll"></span><i>Copy</i></button><button id="m-copyen" title="Copies metres, with depth"><span id="m-en"></span><i>Copy</i></button></div>
+  <button id="m-add">Add a label</button><div id="m-from"></div><button id="m-ruler">Measure from here</button><button id="m-zoom">Zoom in here</button><button id="m-point" title="Then click where the label should point. Or drag its dot.">Move point</button><button id="m-remove">Remove</button>
+  <div id="m-place"><p id="m-deep"></p><button id="m-copyll" title="Copies decimal degrees as the GPS gave them, with depth"><span id="m-ll"></span><i>Copy</i></button><button id="m-copyen" title="Copies metres, with depth"><span id="m-en"></span><i>Copy</i></button></div>
 </div>
 <dialog id="save" aria-labelledby="save-head">
   <div id="save-stage"></div>
@@ -211,14 +212,14 @@ addEventListener('error', e => { if (!window.started && (e.target.tagName === 'S
       <label data-for="section"><input type="checkbox" id="save-bed" checked> Multibeam bed</label>
       <label data-for="map"><input type="checkbox" id="save-photo" checked> Satellite</label>
       <label data-for="map"><input type="checkbox" id="save-sea" checked> Multibeam map</label>
-      <label data-for="map"><input type="checkbox" id="save-slice" checked> Buried layer</label>
+      <label data-for="map"><input type="checkbox" id="save-slice" checked> Strength below bed</label>
       <label data-for="map"><input type="checkbox" id="save-lines" checked> All lines</label>
       <label data-for="map"><input type="checkbox" id="save-now" checked> This line</label>
     </div>
     <details id="save-pick"><summary>Choose labels</summary><div></div></details>
     <p id="save-hint"></p>
     <label id="save-carry" title="Drop the PNG back in later to change the figure. The line name, labels, measurements and map position go in the file with the settings."><input type="checkbox" id="save-recipe" checked> Keep settings in the PNG, so it can be reopened</label>
-    <div class="row" id="save-ends-row"><button id="save-keep" title="Keeps the figure in the Figures list">Save figure</button><button type="button" id="save-go" title="Downloads the picture">Export PNG</button></div>
+    <div class="row" id="save-ends-row"><button id="save-keep" title="Keeps the figure in the Figures list">Save figure</button><button type="button" id="save-caption" title="Copies what the figure shows and how it was made, to go under it">Copy caption</button><button type="button" id="save-go" title="Downloads the picture">Export PNG</button></div>
   </form>
 </dialog>
 <dialog id="need" aria-labelledby="need-head">

@@ -22,6 +22,9 @@ function arrange(spots, w, h, was = new Map(), full = false, busy = []) {
   });
 }
 
+/** Runs f at the next frame, or within 60 ms where frames have stopped. A Quest stops them for the page while someone is in AR, and the headset still needs what others change. */
+export function soon(f) { let r = 0, t = 0; const go = () => { cancelAnimationFrame(r); clearTimeout(t); f(); }; r = requestAnimationFrame(go); t = setTimeout(go, 60); }
+
 /** Opens a menu with a right-click that stays still, or by holding a finger down. A drag is left to the view. hit(e) says what is there. */
 export function press(el, hit, menu, hold = () => true) {
   let at = null, timer = 0, eat = false, seen = false; const on = (t, f) => el.addEventListener(t, f, true), stop = () => { clearTimeout(timer); at = null; };

@@ -3,19 +3,21 @@ import * as THREE from 'three';
 import { ARManager } from './vendor/below/core/ARManager.js';
 import { VRButton } from './vendor/three/VRButton.js';
 import { makeTags } from './tags.js';
+import { seeThrough } from './seethrough.js';
 
 const WIDTH = 1.2;                                  // metres across when it first appears
 const START = new THREE.Vector3(0, -0.45, -1.2);    // from the wearer's eyes
 const FIRST = 250e3, FEWEST = 40e3;                 // sounder points drawn at first, and at worst
 
 /** Puts `world` in a headset, if there is one. `changed` must be called when its points or settings change, with the point size if that was set. */
-export async function makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids, uniforms, extent, frame, marks, onStart, onEnd }) {
+export async function makeHeadset({ renderer, scene, camera, host, world, points, dots, gather, cloud, solids, uniforms, extent, frame, marks, company, tapes, onStart, onEnd }) {
   const can = m => navigator.xr.isSessionSupported(m).catch(() => false), augmented = await can('immersive-ar');
   if (!augmented && !await can('immersive-vr')) return null;
 
   // Runs before the manager's own start, which then takes the model from here.
   renderer.xr.addEventListener('sessionstart', () => ar.prepareModel(world, { defaultScale: 0.03 }));
-  const ar = new ARManager(renderer, camera, scene, {}, host, { webxrInputProfilesPath: './vendor/hands' }), core = ar.arCore, hands = ar.handTracking;
+  const ar = new ARManager(renderer, camera, scene, document.body.classList.contains('space') ? { optionalFeatures: ['shared', 'anchors'] } : {}, host, { webxrInputProfilesPath: './vendor/hands' }), core = ar.arCore, hands = ar.handTracking;
+  const style = hands.styleHandModel.bind(hands); hands.styleHandModel = (model, ...how) => { style(model, ...how); seeThrough(model, 0xffffff); };
   // Turn and scale about the middle of the volume. A long survey line would otherwise pull the centre off the wreck.
   ar.centreContent = () => { const [w, h] = extent(); ar.contentExtent = hands.contentExtent = w; hands.contentSize = new THREE.Vector3(w, h, w); ar._contentCentred = true; };
   if (augmented) core.createARButton = () => {
@@ -59,56 +61,62 @@ export async function makeHeadset({ renderer, scene, camera, host, world, points
 
   const tags = makeTags({ scene, frame, marks, px: uniforms.px });
   // Only the points in view under the present settings are sent, in random order, so any first part of them is an even sample.
-  const drawn = { sounder: 0, bed: 0 }; let share = 1, ceiling = 1, on = false;
+  const standalone = /OculusBrowser|Quest|Android|Mobile/i.test(navigator.userAgent), drawn = { sounder: 0, bed: 0 }; let share = 1, ceiling = 1, on = false;
   function shuffled(n, keep) {
     const at = new Uint32Array(n); let m = 0; for (let i = 0; i < n; i++) if (keep(i)) at[m++] = i;
     for (let i = m - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), t = at[i]; at[i] = at[j]; at[j] = t; } return at.slice(0, m);
   }
-  /** The same points as on screen, but in one batch. */
-  let mine = null; const drop = () => { if (mine) { points.remove(mine); mine.geometry.dispose(); mine = null; } };
-  function sort() {
-    const c = cloud.geometry.getAttribute('position');
-    drop(); const p = gather(); for (const o of points.children) o.visible = false; mine = dots(p); points.add(mine); drawn.sounder = p.length / 4;
-    if (c) { const at = shuffled(c.count, () => true); cloud.geometry.setIndex(new THREE.BufferAttribute(at, 1)); drawn.bed = at.length; }
+  /** The same points as on screen, or a fair sample of them, in one batch. */
+  let mine = null, job = null, held = 0, shape = null; const drop = () => { if (mine) { points.remove(mine); mine.geometry.dispose(); mine = null; } }, MOST = standalone ? 3e6 : Infinity;
+  /** Works on them for up to `ms`, and swaps them in once they are all there. Until then the last ones stay, under the new settings. */
+  function sort(ms) {
+    const end = performance.now() + ms; let r; do r = job.next(); while (!r.done && performance.now() < end); if (!r.done) return; job = null;
+    drop(); for (const o of points.children) o.visible = false; mine = dots(r.value.points); points.add(mine); held = r.value.points.length / 4; drawn.sounder = r.value.total;
+    const c = cloud.geometry.getAttribute('position'); if (c && c !== shape) { shape = c; const at = shuffled(c.count, () => true); cloud.geometry.setIndex(new THREE.BufferAttribute(at, 1)); drawn.bed = at.length; }
+    thin(share);
   }
   const size = () => { let n = points.visible ? drawn.sounder : 0; if (cloud.visible) n += drawn.bed; return n; };
-  function thin(s) {
+  let drawnAt = 1; // what is drawn eases to `share`, so that no change shows as a flicker
+  function thin(s, now = true) {
     share = Math.min(1, Math.max(FEWEST / Math.max(FEWEST, size()), s));
-    mine.geometry.setDrawRange(0, Math.ceil(drawn.sounder * share)); cloud.geometry.setDrawRange(0, Math.ceil(drawn.bed * share));
+    if (drawn.sounder) share = Math.min(share, held / drawn.sounder); if (now) show(share);
+  }
+  function show(share) {
+    drawnAt = share; mine.geometry.setDrawRange(0, Math.ceil(drawn.sounder * share)); cloud.geometry.setDrawRange(0, Math.ceil(drawn.bed * share));
     uniforms.size.value = own * Math.min(1.5, share ** (-1 / 3));
   }
   let own = uniforms.size.value, plain = [], good = 0, late = 0, count = 0, before = 0, since = 0;
-  const standalone = /OculusBrowser|Quest|Android|Mobile/i.test(navigator.userAgent);
 
   ar.on('session-start', () => {
-    on = true; own = uniforms.size.value; uniforms.most.value = 28; sort(); ceiling = 1; thin(standalone ? FIRST / Math.max(1, size()) : 1); before = 0; since = performance.now(); late = count = good = 0;
+    on = true; own = uniforms.size.value; uniforms.most.value = 28; shape = null; job = gather(MOST); sort(Infinity); ceiling = 1; thin(standalone ? FIRST / Math.max(1, size()) : 1); before = 0; since = performance.now(); late = count = good = 0; if (standalone) renderer.xr.setFoveation(1); // the edge of sight is drawn coarser, which saves about a third of each frame on a Quest 3
     // Cheaper shading, near enough the same to look at.
     plain = solids.map(o => { const m = o.material, l = new THREE.MeshLambertMaterial({ color: m.color, map: m.map, vertexColors: m.vertexColors, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite }); o.material = l; return [o, m]; });
     ar.setModelTransform({ position: START }); ar.modelGroup.scale.setScalar(Math.min(1, WIDTH / extent()[0]));
-    onStart();
+    onStart(); company()?.start(ar);
   });
   ar.on('session-end', () => {
-    on = false; for (const [o, m] of plain) { o.material.dispose(); o.material = m; } plain = [];
-    tags.end(); drop(); cloud.geometry.setIndex(null); cloud.geometry.setDrawRange(0, Infinity);
+    company()?.end(); on = false; for (const [o, m] of plain) { o.material.dispose(); o.material = m; } plain = [];
+    tags.end(); drop(); job = null; cloud.geometry.setIndex(null); cloud.geometry.setDrawRange(0, Infinity);
     uniforms.size.value = own; uniforms.most.value = 60; scene.add(world); onEnd();
   });
 
-  /** Fewer points when many frames run late, more once they have been on time for a while. One hitch changes nothing. */
+  /** Fewer points when frames run late, more once they have been on time for a while. One hitch changes nothing. It settles well under what made it late, since leaning in costs more. */
   function pace(ms, now) {
     if (ms > 100 || now - since < 1500) return; const due = 1000 / (renderer.xr.getSession()?.frameRate || 72);
     if (ms > due * 1.4) late++; if (++count < 36) return;
-    const slow = late > 7; late = count = 0;
-    if (slow) { ceiling = share * 0.9; good = 0; thin(share * 0.75); }
-    else if (++good % 20 === 0) ceiling = Math.min(1, ceiling * 1.4);
-    if (!slow && good % 3 === 0 && share < ceiling) thin(Math.min(ceiling, share * 1.25));
-    if (share < 0.5 && slow) renderer.xr.setFoveation(0.5); else if (share > 0.8) renderer.xr.setFoveation(0);
+    const slow = late > 4; late = count = 0;
+    if (slow) { ceiling = share * 0.8; good = 0; thin(share * 0.75, false); }
+    else if (++good % 40 === 0) ceiling = Math.min(1, ceiling * 1.2);
+    if (!slow && good % 3 === 0 && share < ceiling) thin(Math.min(ceiling, share * 1.15), false);
+    if (!standalone) { if (share < 0.5 && slow) renderer.xr.setFoveation(0.5); else if (share > 0.8) renderer.xr.setFoveation(0); }
   }
   return {
     get on() { return on; }, manager: ar, get state() { return { share, ceiling, ...drawn }; },
-    changed(dot = own) { if (!on) return; own = dot; sort(); thin(share); },
+    changed(dot = own) { if (!on) return; own = dot; uniforms.size.value = own * Math.min(1.5, drawnAt ** (-1 / 3)); for (const o of points.children) if (o !== mine) o.visible = false; job = gather(MOST); },
+    marked() { if (on) tags.soon(); },
     frame(now) {
-      const ms = before ? now - before : 14; before = now; pace(ms, now);
-      uniforms.px.value = renderer.xr.getCamera().cameras[0]?.viewport.w || 1800; ar.update(Math.min(ms, 100)); fingers(); tags.update(ms, now, renderer.xr.getCamera(), extent()[0] * ar.modelGroup.scale.x); renderer.render(scene, camera);
+      const ms = before ? now - before : 14; before = now; if (job) sort(3); else pace(ms, now); if (mine && drawnAt !== share) show(Math.abs(share / drawnAt - 1) < 0.005 ? share : drawnAt * (share / drawnAt) ** (share < drawnAt ? 0.12 : 0.03));
+      uniforms.px.value = renderer.xr.getCamera().cameras[0]?.viewport.w || 1800; company()?.before(performance.now()); ar.update(Math.min(ms, 100)); fingers(); company()?.after(performance.now(), ms); tags.update(ms, now, renderer.xr.getCamera(), extent()[0] * ar.modelGroup.scale.x); tapes?.(renderer.xr.getCamera()); renderer.render(scene, camera);
     },
   };
 }

@@ -124,3 +124,8 @@ header>div:first-child { container-type:inline-size; } header strong span+span {
   /* Keeps clear of the camera cut-out. */
   .phone #lines { padding-right:var(--r); } .phone body.how #secwrap { padding-left:var(--l); } .phone #maptools { left:calc(8px + var(--l)); } .phone .maplibregl-ctrl-bottom-left { left:var(--l); } .phone #bar { left:calc(8px + var(--l)); right:calc(8px + var(--r)); } .phone body.how #bar { right:8px; } .phone #legend { left:calc(8px + var(--l)); } .phone #views { right:calc(8px + var(--r)); } .phone #scale { right:calc(12px + var(--r)); } .phone body.how #views { right:8px; } .phone body.how #scale { right:12px; } .phone #save[open] { padding:0 var(--r) 0 var(--l); }
 }
+
+/* Full line keeps its place, so nothing beside it moves as you zoom. */
+#secwrap>.tools { min-height:42px; } @media (max-width:1150px) { html:not(.phone) #secwrap>.tools { gap:6px 8px; } html:not(.phone) #secwrap>.tools input[type=number] { width:48px; padding-left:5px; padding-right:2px; } html:not(.phone) #secwrap>.tools>.weak input { width:56px; } } #full { margin-left:auto; } #full:disabled { visibility:hidden; } #secwrap>.tools>* { flex:none; }
+#undo:not([hidden]) { position:absolute; left:50%; translate:-50%; bottom:22px; display:flex; gap:10px; align-items:center; background:#212529; color:#fff; border-radius:8px; padding:6px 7px 6px 13px; z-index:4; box-shadow:0 3px 14px #0004; } #undo button { background:#fff; color:#212529; border:0; font-weight:600; }
+#menu #m-who { margin:0; padding:5px 8px 3px; font-weight:600; } #m-from { display:grid; }

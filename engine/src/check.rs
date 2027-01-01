@@ -12,10 +12,18 @@ pub const HELP: &str = "  sbp-raw check <files or folders> [--sea multibeam.txt]
                                                     does half the survey show the same buried echoes as the other half?";
 
 fn mid(v: &mut [f64]) -> f64 { v.sort_unstable_by(f64::total_cmp); if v.is_empty() { f64::NAN } else { v[v.len() / 2] } }
+/// How many of a file's pings have a fixed RTK position, as a share.
+fn rtk(f: &RawFile) -> f64 { f.pings.iter().filter(|p| p.fix == 4).count() as f64 / f.pings.len().max(1) as f64 }
+/// How closely y follows x, and how far it goes for each step of x.
+fn line(p: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let n = p.len() as f64; let (a, b) = (p.iter().map(|q| q.0).sum::<f64>() / n, p.iter().map(|q| q.1).sum::<f64>() / n);
+    let (x, y, c) = p.iter().fold((0.0, 0.0, 0.0), |s, q| (s.0 + (q.0 - a).powi(2), s.1 + (q.1 - b).powi(2), s.2 + (q.0 - a) * (q.1 - b)));
+    (p.len() > 3 && x > 0.0 && y > 0.0).then(|| (c / (x * y).sqrt(), c / x))
+}
 fn share(v: &mut [f64], p: f64) -> f64 { v.sort_unstable_by(f64::total_cmp); if v.is_empty() { f64::NAN } else { v[((v.len() - 1) as f64 * p) as usize] } }
 
 /// Runs a job for every item on a few threads, keeping the order.
-fn each<T: Sync, O: Send>(v: &[T], f: impl Fn(&T) -> O + Sync) -> Vec<O> {
+pub fn each<T: Sync, O: Send>(v: &[T], f: impl Fn(&T) -> O + Sync) -> Vec<O> {
     let n = thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(1, 6);
     let mut o: Vec<(usize, O)> = thread::scope(|s| {
         let hs: Vec<_> = (0..n).map(|k| { let f = &f; s.spawn(move || v.iter().enumerate().skip(k).step_by(n).map(|(i, x)| (i, f(x))).collect::<Vec<_>>()) }).collect();
@@ -26,12 +34,25 @@ fn each<T: Sync, O: Send>(v: &[T], f: impl Fn(&T) -> O + Sync) -> Vec<O> {
 }
 pub fn seated(f: &RawFile, ahead: f64, right: f64) -> Track { let mut t = raw::track(f); if !f.corrected { raw::seat(&mut t, ahead, right); } t }
 
-/// How much deeper each file lies than the rest, m.
-pub fn levels(files: &[RawFile], tracks: &[Track]) -> Vec<f64> {
+/// How much deeper each file lies than the rest, m, and which group of lines that meet it is in, as in `bed::groups`.
+pub fn levels(files: &[RawFile], tracks: &[Track]) -> (Vec<f64>, Vec<usize>) {
     let plain = Filters { median: 3, ..Default::default() };
     let n: Vec<usize> = (0..files.len()).collect();
     let t = each(&n, |i| bed::trace(&files[*i], &tracks[*i], &bed::pick(&files[*i], &plain.apply(&files[*i], false)).1));
-    bed::shifts(&bed::meetings(&t), t.len())
+    let m = bed::meetings(&t);
+    let s = bed::shifts(&m, t.len());
+    let g = bed::groups(&bed::agreeing(&m, &s), t.len());
+    (s, g)
+}
+/// What to say of lines that could not all be matched to each other.
+pub fn apart(group: &[usize], files: &[RawFile]) -> Vec<String> {
+    let most = group.iter().cloned().max().unwrap_or(0);
+    let alone: Vec<&str> = group.iter().zip(files).filter(|q| *q.0 == 0).map(|q| q.1.name.as_str()).collect();
+    let mut v = vec![];
+    if most == 0 { return vec!["no lines cross often enough to be matched, so none are moved".into()]; }
+    if most > 1 { v.push(format!("these lines form {most} groups that never cross. Each is matched in itself, and nothing ties one group's depths to another's")); }
+    if !alone.is_empty() { v.push(format!("too few crossings to match these, so they are not moved: {}", alone.join(", "))); }
+    v
 }
 
 /// Mean multibeam depth in each square.
@@ -96,7 +117,7 @@ pub fn check(a: &[String]) -> Res<()> {
         let mut tried = false;
         for by_sea in [true, false] {
             if by_sea && sea.is_none() { continue; }
-            let miss = |a: f64, r: f64| { let t: Vec<Trace> = n.iter().map(|i| trace(*i, &beds[*i].1, &seated(&files[*i], a, r))).collect(); if by_sea { against(sea.as_ref().unwrap(), &t).1 } else { let m = bed::meetings(&t); bed::gaps(&m, &bed::shifts(&m, t.len())).map_or(f64::NAN, |g| g.0) } };
+            let miss = |a: f64, r: f64| { let t: Vec<Trace> = n.iter().map(|i| trace(*i, &beds[*i].1, &seated(&files[*i], a, r))).collect(); if by_sea { against(sea.as_ref().unwrap(), &t).1 } else { let m = bed::meetings(&t); { let s = bed::shifts(&m, t.len()); bed::gaps(&bed::agreeing(&m, &s), &s).map_or(f64::NAN, |g| g.0) } } };
             let grid = |a: f64, r: f64, step: f64, k: i32| -> Vec<(f64, f64)> { (-k..=k).flat_map(|i| (-k..=k).map(move |j| (a + i as f64 * step, r + j as f64 * step))).collect() };
             let best = |v: Vec<(f64, f64)>| -> Vec<(f64, f64, f64)> { let mut o: Vec<_> = each(&v, |q| (miss(q.0, q.1), q.0, q.1)); o.retain(|q| q.0.is_finite()); o.sort_by(|a, b| a.0.total_cmp(&b.0)); o };
             let coarse = best(grid(0.0, 0.0, 1.0, 5));
@@ -118,14 +139,24 @@ pub fn check(a: &[String]) -> Res<()> {
     let s = bed::shifts(&met, lines.len());
     let cm = |g: Option<(f64, f64)>| g.map_or("no crossings".into(), |g| format!("{:.1} cm in the middle, {:.1} cm at the 90th percentile", g.0 * 100.0, g.1 * 100.0));
     let zeros = vec![0.0; lines.len()];
-    println!("\nTIDE (--level)\n  bed where lines cross, {} meetings: apart by {}", met.len(), cm(bed::gaps(&met, &zeros)));
-    // Worked out from half the crossings and judged on the rest, so this cannot flatter itself.
-    let (fit, rest): (Vec<_>, Vec<_>) = met.iter().enumerate().map(|(i, m)| (i, *m)).partition(|q| (q.0 / 7) % 2 == 0);
-    let (fit, rest): (Vec<_>, Vec<_>) = (fit.into_iter().map(|q| q.1).collect(), rest.into_iter().map(|q| q.1).collect());
-    println!("  each line shifted, judged on crossings left out: from {}\n    to {}", cm(bed::gaps(&rest, &zeros)), cm(bed::gaps(&rest, &bed::shifts(&fit, lines.len()))));
+    println!("\nTIDE (--level)\n  bed where lines cross, {} meetings of lines in squares of {:.0} cm. {} are left out, as they still differ by over {:.0} cm with the tide taken out\n  apart by {}", met.len(), bed::SQUARE * 100.0, met.len() - bed::agreeing(&met, &s).len(), bed::STRAY * 100.0, cm(bed::gaps(&bed::agreeing(&met, &s), &zeros)));
+    // Worked out from half the pairs of lines and judged on the other pairs, so this cannot flatter itself.
+    let (fit, rest): (Vec<_>, Vec<_>) = met.iter().partition(|q| (q.0 * 31 + q.1 * 17) % 4 < 2);
+    let (fit, by) = ({ let f: Vec<_> = fit; bed::shifts(&f, lines.len()) }, { let r: Vec<_> = rest; r });
+    let rest = bed::agreeing(&by, &fit);
+    println!("  each line shifted, worked out from half the pairs of lines and judged on the others: from {}\n    to {}", cm(bed::gaps(&rest, &zeros)), cm(bed::gaps(&rest, &fit)));
     let off = sea.as_ref().map(|m| { let mut d = against(m, &lines).0; let c = mid(&mut d.iter().cloned().filter(|v| v.is_finite()).collect::<Vec<_>>()); for v in &mut d { *v -= c; } d });
+    let group = bed::groups(&bed::agreeing(&met, &s), lines.len());
+    for w in apart(&group, &files) { println!("  {w}"); }
     println!("  how much deeper each line lies, cm{}. A smooth rise or fall through the day is the tide:", if off.is_some() { ", from crossings then from the multibeam" } else { "" });
     for i in 0..files.len().min(80) { println!("    {}  {:+.1}{}", files[i].name, s[i] * 100.0, off.as_ref().map_or(String::new(), |o| format!("  {:+.1}", o[i] * 100.0))); }
+
+    // The height of the antenna should rise and fall with the tide. It is not used, only set beside the shifts.
+    if files.len() > 3 {
+        let h: Vec<f64> = tracks.iter().map(|t| mid(&mut t.iter().map(|q| q[2]).filter(|v| v.is_finite()).collect::<Vec<_>>())).collect();
+        let p: Vec<(f64, f64)> = h.iter().zip(&s).zip(&files).filter(|((h, _), f)| h.is_finite() && rtk(f) > 0.9).map(|((h, s), _)| (*h, *s)).collect();
+        if let Some((r, slope)) = line(&p) { println!("  the height of the GPS antenna goes with these shifts: correlation {r:.2}, {slope:.2} m for each metre{}", if r > 0.7 && (slope - 1.0).abs() < 0.3 { ". Two separate measurements of the tide agree" } else { "" }); }
+    }
 
     println!("\nSWELL (--swell)");
     let mut bob: Vec<f64> = n.iter().map(|i| { let b = &beds[*i].1; let c = bed::calm(b, bed::pings_in(&files[*i], 3.0)); mid(&mut b.iter().zip(&c).map(|(a, b)| (a - b).abs() as f64 * files[*i].dz()).collect::<Vec<_>>()) * 148.26 }).collect();
@@ -136,7 +167,7 @@ pub fn check(a: &[String]) -> Res<()> {
         let m = bed::meetings(&t);
         // Averages over the survey hide a line that this ruins, so name the one it moves most.
         let most = n.iter().map(|i| { let b = &beds[*i].1; let c = bed::calm(b, bed::pings_in(&files[*i], w)); (share(&mut b.iter().zip(&c).map(|(b, c)| (b - c).abs() as f64 * files[*i].dz()).collect::<Vec<_>>(), 0.99), *i) }).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
-        println!("  over {w} s: lines agree to {}{}{}", cm(bed::gaps(&m, &bed::shifts(&m, t.len()))), sea.as_ref().map_or(String::new(), |q| format!(", and match the multibeam to {:.1} cm", against(q, &t).1 * 100.0)), if w > 0.0 { format!(". It moves {} most, by {:.0} cm", files[most.1].name, most.0 * 100.0) } else { String::new() });
+        println!("  over {w} s: lines agree to {}{}{}", { let s = bed::shifts(&m, t.len()); cm(bed::gaps(&bed::agreeing(&m, &s), &s)) }, sea.as_ref().map_or(String::new(), |q| format!(", and match the multibeam to {:.1} cm", against(q, &t).1 * 100.0)), if w > 0.0 { format!(". It moves {} most, by {:.0} cm", files[most.1].name, most.0 * 100.0) } else { String::new() });
     }
 
     println!("\nNOISE (--water)");
@@ -146,6 +177,10 @@ pub fn check(a: &[String]) -> Res<()> {
         if w.len() > 8 { water.push(w.iter().sum::<f32>() as f64 / w.len() as f64); peak.push(p[*b as usize..].iter().cloned().fold(0.0, f32::max) as f64); }
     } }
     if water.is_empty() { println!("  no water above the bed to measure"); } else { let (w, p) = (mid(&mut water), mid(&mut peak)); println!("  the water is at {:.2}% of full scale, {:.0} dB under the strongest echo", w / 327.68, 20.0 * (p / w.max(1.0)).log10()); }
+
+    let clip: Vec<usize> = n.iter().map(|i| files[*i].pings.iter().filter(|p| p.lf.iter().skip(beds[*i].0).any(|v| v.unsigned_abs() >= raw::CLIP as u16)).count()).collect();
+    let cut = clip.iter().sum::<usize>();
+    if cut > 0 { println!("  {cut} pings ({:.1}%) hit the top of the scale below the outgoing pulse. Echoes there were stronger than they read", 100.0 * cut as f64 / pings as f64); }
 
     println!("\nREPEATS (--multiples)");
     let mut from: Vec<f64> = n.iter().map(|i| { let f = &files[*i]; let b = &beds[*i].1; let h = b.len() / 2; deep(*i, 2.0 * b[h] as f64 - bed::transducer(f, &f.pings[h])) }).collect();
@@ -177,7 +212,7 @@ pub fn score(a: &[String]) -> Res<()> {
     let mut names: Vec<String> = files.iter().map(pass).collect(); names.dedup();
     if names.len() < 4 { return Err("this needs at least four lines over the same ground".into()); }
     let tracks: Vec<Track> = files.iter().map(|f| seated(f, ahead, right)).collect();
-    let low = if level { levels(&files, &tracks) } else { vec![0.0; files.len()] };
+    let low = if level { levels(&files, &tracks).0 } else { vec![0.0; files.len()] };
     let n: Vec<usize> = (0..files.len()).collect();
     const DZ: f64 = 0.02; const TOP: f64 = 0.2; const LAYERS: usize = 80;
     let plain = Filters { median: 3, ..Default::default() };

@@ -30,31 +30,35 @@ export function makeTags({ scene, frame, marks, px }) {
     g.strokeStyle = 'rgba(12,18,28,.8)'; g.lineWidth = 11; g.strokeText(s, 14, LINE / 2 + 2); g.fillStyle = '#fff'; g.fillText(s, 14, LINE / 2 + 2);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return { map: t, shape: c.width / LINE };
   }
-  let tags = [], read = 0;
-  const wipe = t => { group.remove(t.mesh); t.mesh.material.uniforms.map.value.dispose(); t.mesh.material.dispose(); };
+  let tags = [], read = 0, fresh = false;
+  /** A label that has just been made springs into place. */
+  const spring = age => age >= 420 ? 1 : 1 + 1.9 * (age / 420 - 1) ** 3 + 0.9 * (age / 420 - 1) ** 2;
+  let begun = false; const wipe = t => { group.remove(t.mesh); t.mesh.material.uniforms.map.value.dispose(); t.mesh.material.dispose(); };
   function refresh() {
-    const was = new Map(tags.map(t => [t.key, t])), now = marks();
+    const was = new Map(tags.map(t => [t.key, t])), now = marks(), read0 = begun; begun = true;
     tags = now.map(m => {
-      let t = was.get(m.key); if (t?.text === m.text) was.delete(m.key); else { const w = write(m.text); t = { key: m.key, text: m.text, shape: w.shape, mesh: new THREE.Mesh(plane, material(w.map)), yaw: NaN, turning: false, clear: 0, open: false }; t.mesh.renderOrder = 1004; t.mesh.frustumCulled = false; group.add(t.mesh); }
-      t.at = m.at; t.spot ??= new THREE.Vector3(); return t;
+      const old = was.get(m.key); let t = old; if (t?.text === m.text) was.delete(m.key); else { const w = write(m.text); t = { key: m.key, text: m.text, shape: w.shape, mesh: new THREE.Mesh(plane, material(w.map)), yaw: old?.yaw ?? NaN, turning: false, clear: old?.clear ?? 0, open: old?.open ?? false, born: old?.born ?? (read0 ? performance.now() : 0) }; t.mesh.renderOrder = 1004; t.mesh.frustumCulled = false; group.add(t.mesh); }
+      t.at = m.at; t.live = m.live; t.spot ??= new THREE.Vector3(); return t;
     });
     for (const t of was.values()) wipe(t);
     if (dots.geometry.getAttribute('position')?.count !== tags.length) { dots.geometry.dispose(); dots.geometry = new THREE.BufferGeometry(); dots.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tags.length * 3), 3)); dots.geometry.setAttribute('r', new THREE.BufferAttribute(new Float32Array(tags.length), 1)); }
     group.visible = tags.length > 0;
   }
   return {
-    end() { tags.forEach(wipe); tags = []; group.visible = false; read = 0; },
+    end() { tags.forEach(wipe); tags = []; group.visible = false; read = 0; begun = false; },
+    /** Labels have changed, so they are read again at the next frame. */
+    soon() { fresh = true; },
     /** Places every label for this frame, seen from `camera`. `long` is the model's length in the room. */
     update(ms, now, camera, long) {
-      if (!read || now - read > 500) { read = now; refresh(); } if (!tags.length) return;
+      if (!read || now - read > (fresh ? 60 : 500)) { read = now; fresh = false; refresh(); } if (!tags.length) return;
       const s = Math.min(0.1, ms / 1000), ease = k => 1 - Math.exp(-k * s); frame.updateWorldMatrix(true, false); const scale = frame.getWorldScale(size).x, far = reach(long, scale);
       eye.setFromMatrixPosition(camera.matrixWorld); look.setFromMatrixColumn(camera.matrixWorld, 2).negate(); const p = dots.geometry.getAttribute('position'), r = dots.geometry.getAttribute('r');
       tags.forEach((t, i) => {
-        t.spot.copy(t.at).applyMatrix4(frame.matrixWorld); t.away = t.spot.distanceTo(eye); t.dot = dotSize(t.away); p.setXYZ(i, ...t.spot); r.setX(i, t.dot / 0.84);
+        t.live?.(t.at); t.spot.copy(t.at).applyMatrix4(frame.matrixWorld); t.away = t.spot.distanceTo(eye); t.dot = dotSize(t.away); p.setXYZ(i, ...t.spot); r.setX(i, t.dot / 0.84);
         // Each turns to the wearer once it is 10 degrees out, and at once if it was out of sight.
         const to = Math.atan2(eye.x - t.spot.x, eye.z - t.spot.z), off = Math.abs(turn(t.yaw, to)), seen = spot.copy(t.spot).sub(eye).normalize().dot(look) > 0.12;
         if (Number.isNaN(t.yaw) || (seen && !t.seen)) { t.yaw = to; t.turning = false; } else { t.turning = off > (t.turning ? 0.026 : 0.175); if (t.turning) t.yaw += turn(t.yaw, to) * ease(4.5); } t.seen = seen;
-        const h = tall(t.away, scale, far) * 1.5, w = h * t.shape, u = t.mesh.material.uniforms; u.right.value.set(Math.cos(t.yaw), 0, -Math.sin(t.yaw));
+        const h = tall(t.away, scale, far) * 1.5 * (t.live ? 1 : Math.max(0.01, spring(performance.now() - t.born))), w = h * t.shape, u = t.mesh.material.uniforms; u.right.value.set(Math.cos(t.yaw), 0, -Math.sin(t.yaw));
         t.mesh.position.copy(t.spot).addScaledVector(u.right.value, w / 2 - t.dot * 0.6); t.mesh.position.y += t.dot * 0.9 + h / 2; t.mesh.scale.set(w, h, 1);
         // Its box as the wearer sees it, in radians, for keeping labels off each other.
         const dy = t.mesh.position.y - eye.y, flat = Math.hypot(t.spot.x - eye.x, t.spot.z - eye.z) || 0.01; t.box = [Math.atan2(t.spot.x - eye.x, eye.z - t.spot.z), w / flat, Math.atan2(dy, flat), h * flat / t.away ** 2];

@@ -1,7 +1,7 @@
 //! A greyscale PNG of one line: distance across, depth down, strong returns dark.
 use crate::filters;
 use sbp_raw::raw;
-use std::{fs, path::Path};
+use std::{io::Write, path::Path};
 
 pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (mut from, mut to, mut rest, mut i) = (0.0, f64::MAX, vec![], opts.iter());
@@ -22,7 +22,7 @@ pub fn run(input: &Path, out: &Path, opts: &[String]) -> Result<(), Box<dyn std:
     let at = |p: f64| s[((s.len() - 1) as f64 * p) as usize].max(1.0).ln();
     let (lo, hi) = (at(0.4), at(0.995).max(at(0.4) + 0.1));
     let px: Vec<u8> = img.iter().map(|v| 255 - ((v.max(1.0).ln() - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8).collect();
-    fs::write(out, png(w, h, &px))?;
+    crate::create(out)?.write_all(&png(w, h, &px))?;
     println!("{}: {} pings across, {:.2} to {:.2} m down, filters: {}", out.display(), e.len(), (top as f64 - f.zero) * f.dz(), (end as f64 - f.zero) * f.dz(), flt.describe());
     Ok(())
 }

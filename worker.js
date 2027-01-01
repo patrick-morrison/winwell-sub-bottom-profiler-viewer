@@ -38,9 +38,10 @@ const does = {
   share: ({ edges }) => edges.slice(1).map((b, i) => go(x.grid_share(edges[i], b))),
   take({ spec, shares, a, b }) { go(x.grid_begin(nums(spec))); for (const s of shares) go(x.grid_take(put(new Uint8Array(s)), s.byteLength)); return go(x.grid_spread(a, b)); },
   fill({ ranges, a, b }) { const o = go(x.grid_fill(put(new Uint8Array(ranges)), ranges.byteLength, a, b)); return { part: o, columns: x.out_split() }; },
-  join({ spec, parts, ranges, filters, hf }) {
+  join({ spec, parts, ranges, filters, hf, note }) {
     go(x.grid_begin(nums(spec))); for (const p of parts) go(x.grid_part(put(new Uint8Array(p.part)), p.part.byteLength, p.columns));
-    return json(go(x.grid_join(nums(filters), hf, put(new Uint8Array(ranges)), ranges.byteLength)));
+    const more = new TextEncoder().encode(note);
+    return json(go(x.grid_join(nums(filters), hf, put(new Uint8Array(ranges)), ranges.byteLength, put(more), more.length)));
   },
   tune({ sound, ahead, right }) { current = null; x.tune(sound); x.offset(ahead, right); },
   async ascii({ files, unit, cell, pick }) { for (const [i, f] of files.entries()) { const b = await bytes(f); go(x.ascii_add(put(b), b.length, i === 0, unit)); } return json(go(x.ascii_finish(cell, pick))); },
@@ -53,19 +54,23 @@ const does = {
   cut: ({ path, width }) => go(x.slab(nums(path.flat()), path.length, width)),
   plan: ({ top, bottom }) => go(x.plan(top, bottom)),
 };
-// Multibeam: X Y Z text. Heights may be given up or down; they are kept as heights, so deeper is lower.
+// Multibeam: X Y Z text, kept as in the file. `up` turns its numbers into heights, so deeper is lower: 1 for heights, -1 for depths.
+// Mostly negative numbers are heights below a datum. Positive ones are usually depths, but can be heights above an ellipsoid.
+let up = 1;
 does.seabed = async ({ file }) => {
   const t = text.decode(await bytes(file)), v = [];
-  for (const l of t.split('\n')) { const p = l.trim().split(/[\s,;]+/); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, -Math.abs(c)); }
+  for (const l of t.split('\n')) { const p = l.trim().split(/[\s,;]+/); if (p.length < 3) continue; const a = +p[0], b = +p[1], c = +p[2]; if (a > 1e4 && b > 1e4 && Number.isFinite(c)) v.push(a, b, c); }
   if (v.length < 30) throw new Error('Multibeam needs a text file with east, north and height in metres on each row');
-  sea = new Float64Array(v); return { points: v.length / 3 };
+  sea = new Float64Array(v); let n = 0; for (let i = 2; i < v.length; i += 3) if (v[i] > 0) n++; const positive = n > v.length / 6; up = positive ? -1 : 1; return { points: v.length / 3, positive };
 };
+/** Reads the multibeam's numbers the other way up. */
+does.seaturn = () => { up = -up; };
 /** Multibeam gridded over an area, with gaps of up to three cells filled. */
 does.seagrid = ({ area: a, cell = 0.2 }) => {
   if (!sea) return null;
   const nx = Math.ceil((a[2] - a[0]) / cell) + 1, ny = Math.ceil((a[3] - a[1]) / cell) + 1; if (nx * ny > 9e6) return does.seagrid({ area: a, cell: cell * 2 });
   const s = new Float32Array(nx * ny), n = new Uint16Array(nx * ny); let hit = 0;
-  for (let i = 0; i < sea.length; i += 3) { const x = Math.round((sea[i] - a[0]) / cell), y = Math.round((sea[i + 1] - a[1]) / cell); if (x < 0 || y < 0 || x >= nx || y >= ny) continue; s[y * nx + x] += sea[i + 2]; n[y * nx + x]++; hit++; }
+  for (let i = 0; i < sea.length; i += 3) { const x = Math.round((sea[i] - a[0]) / cell), y = Math.round((sea[i + 1] - a[1]) / cell); if (x < 0 || y < 0 || x >= nx || y >= ny) continue; s[y * nx + x] += up * sea[i + 2]; n[y * nx + x]++; hit++; }
   if (hit < 30) return null;
   let z = new Float32Array(nx * ny); for (let i = 0; i < z.length; i++) z[i] = n[i] ? s[i] / n[i] : NaN;
   for (let k = 0; k < 3; k++) { const q = z.slice(); for (let y = 1; y < ny - 1; y++) for (let x = 1; x < nx - 1; x++) { const o = y * nx + x; if (z[o] === z[o]) continue; let t = 0, c = 0; for (const j of [o - 1, o + 1, o - nx, o + nx, o - nx - 1, o - nx + 1, o + nx - 1, o + nx + 1]) if (z[j] === z[j]) { t += z[j]; c++; } if (c > 2) q[o] = t / c; } z = q; }

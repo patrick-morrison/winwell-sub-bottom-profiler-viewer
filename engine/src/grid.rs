@@ -4,7 +4,7 @@ use sbp_raw::{filter::Filters, volume::{Builder, Spec, NO_BED, PICK}};
 use std::{fs, io::Write, sync::mpsc, thread};
 
 pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: 0.5, to: 6.0, area: [0.0; 4], pick: PICK };
+    let mut s = Spec { cell: 0.1, dz: 0.02, reach: 0.6, from: f64::NAN, to: f64::NAN, area: [0.0; 4], pick: PICK };
     let (mut flt, mut hf, mut out, mut bx, mut input, mut level, mut ahead, mut right) = (Filters::default(), false, String::new(), false, vec![], false, 0.0, 0.0);
     let mut i = a.iter();
     while let Some(k) = i.next() {
@@ -22,11 +22,26 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if out.is_empty() { return Err("give an output name with -o".into()); }
     let files = crate::read_all(&find(&input)?);
     let tracks: Vec<_> = files.iter().map(|f| crate::check::seated(f, ahead, right)).collect();
-    let low = if level { crate::check::levels(&files, &tracks) } else { vec![0.0; files.len()] };
+    if tracks.iter().flatten().all(|q| !q[0].is_finite()) { return Err("none of these files have GPS positions, so they can't be gridded".into()); }
+    let (low, group) = if level { crate::check::levels(&files, &tracks) } else { (vec![0.0; files.len()], vec![]) };
+    if level { for w in crate::check::apart(&group, &files) { eprintln!("{}{w}", if w.starts_with("no") { "warning: " } else { "note: " }); } }
     if !bx {
         s.area = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for q in tracks.iter().flatten().filter(|q| q[0].is_finite() && q[1].is_finite()) { s.area = [s.area[0].min(q[0]), s.area[1].min(q[1]), s.area[2].max(q[0]), s.area[3].max(q[1])]; }
     }
+    // The depths to keep come from the bed, unless they are given.
+    let plain = Filters { swell: flt.swell, ..Default::default() };
+    let n: Vec<usize> = (0..files.len()).collect();
+    let beds = crate::check::each(&n, |i| plain.bed(&files[*i], hf, s.pick));
+    let mut deep: Vec<f64> = n.iter().flat_map(|i| { let (f, low) = (&files[*i], low[*i]); beds[*i].iter().map(move |b| (*b as f64 - f.zero) * f.dz() - low) }).collect();
+    deep.sort_unstable_by(f64::total_cmp);
+    let at = |p: f64| deep.get(((deep.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
+    if s.from.is_nan() { s.from = (at(0.01) - 1.0).max(0.0); }
+    if s.to.is_nan() { s.to = at(0.99) + 3.0; }
+    s.from = (s.from * 10.0).floor() / 10.0; s.to = (s.to * 10.0).ceil() / 10.0;
+    eprintln!("bed at {:.2} to {:.2} m, keeping {} to {} m", at(0.01), at(0.99), s.from, s.to);
+    let out_of = deep.iter().filter(|d| **d < s.from || **d >= s.to).count();
+    if out_of * 20 > deep.len() { eprintln!("warning: {:.0}% of the bed lies outside {} to {} m. There is no depth below the bed there", 100.0 * out_of as f64 / deep.len() as f64, s.from, s.to); }
     let mut b = Builder::new(s)?;
     let jobs: Vec<usize> = (0..files.len()).filter(|i| b.touches(&tracks[*i])).collect();
     let n = thread::available_parallelism().map_or(4, |n| n.get()).min(8);
@@ -37,9 +52,9 @@ pub fn run(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             sc.spawn(move || for i in jobs.iter().skip(w).step_by(n) { if tx.send((*i, flt.apply(&files[*i], hf))).is_err() { break; } });
         }
         drop(tx);
-        for (i, e) in rx { b.add_line(i as u32, &files[i], &tracks[i], &e, low[i]); }
+        for (i, e) in rx { b.add_line(i as u32, &files[i], &tracks[i], &e, &beds[i], low[i]); }
     });
-    let v = b.finish(&format!("{} channel; filters: {}{}", if hf { "high" } else { "low" }, flt.describe(), if level { ", lines matched in depth" } else { "" }))?;
+    let v = b.finish(&format!("{} channel; filters: {}{}", if hf { "high" } else { "low" }, flt.describe(), if group.iter().any(|g| *g > 0) { ", lines matched in depth" } else { "" }))?;
     if let Some(d) = std::path::Path::new(&out).parent() { fs::create_dir_all(d)?; }
     fs::write(format!("{out}.sbpv"), v.save())?;
 
